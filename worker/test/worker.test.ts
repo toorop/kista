@@ -266,11 +266,22 @@ describe("worker HTTP router", () => {
     // Root HTML & PWA
     const home = await worker.fetch(new Request("https://kista.test/"), env);
     expect(home.status).toBe(200);
-    expect(await home.text()).toContain("Kista Test");
+    const homeHtml = await home.text();
+    expect(homeHtml).toContain("Kista Test");
+    expect(homeHtml).toContain('crossorigin="use-credentials"');
 
     const manifest = await worker.fetch(new Request("https://kista.test/manifest.webmanifest"), env);
     expect(manifest.status).toBe(200);
-    expect((await manifest.json() as { name: string }).name).toBe("Kista Test");
+    const manifestJson = (await manifest.json()) as { name: string; icons: Array<{ sizes: string; type: string }> };
+    expect(manifestJson.name).toBe("Kista Test");
+    expect(manifestJson.icons.some((i) => i.sizes === "192x192" && i.type === "image/png")).toBe(true);
+    expect(manifestJson.icons.some((i) => i.sizes === "512x512" && i.type === "image/png")).toBe(true);
+
+    const icon192 = await worker.fetch(new Request("https://kista.test/icon-192.png"), env);
+    expect(icon192.status).toBe(200);
+    expect(icon192.headers.get("Content-Type")).toBe("image/png");
+    const pngBytes = new Uint8Array(await icon192.arrayBuffer());
+    expect(Array.from(pngBytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
     // Read-only enforcement
     const del = await worker.fetch(new Request("https://kista.test/raw/Notes/Welcome.md", { method: "DELETE" }), env);

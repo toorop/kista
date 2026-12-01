@@ -1,9 +1,16 @@
 import { verifyCloudflareAccess } from "./auth.js";
-import { buildManifest, buildServiceWorker, KISTA_ICON_SVG } from "./pwa.js";
+import { buildManifest, buildServiceWorker, decodeBase64Bytes, KISTA_ICON_SVG } from "./pwa.js";
 import { listDirectory, serveRawObject } from "./r2.js";
 import { listTags, loadMetaIndex, resolveWikilinks, runSearch } from "./search.js";
 import { getConfig, type Env, type FileCategory } from "./types.js";
-import { APP_CSS, APP_JS, ASSET_VERSION } from "./ui/generated-assets.js";
+import {
+  APP_CSS,
+  APP_JS,
+  ASSET_VERSION,
+  ICON_192_B64,
+  ICON_512_B64,
+  ICON_MASKABLE_512_B64,
+} from "./ui/generated-assets.js";
 import { renderHtml } from "./ui/html.js";
 import { serveFolderZip } from "./zip.js";
 
@@ -54,6 +61,27 @@ export default {
         new Response(KISTA_ICON_SVG, {
           headers: {
             "Content-Type": "image/svg+xml; charset=utf-8",
+            "Cache-Control": "public, max-age=86400",
+          },
+        })
+      );
+    }
+
+    if (
+      pathname === "/icon-192.png" ||
+      pathname === "/icon-512.png" ||
+      pathname === "/icon-maskable-512.png"
+    ) {
+      const b64 =
+        pathname === "/icon-192.png"
+          ? ICON_192_B64
+          : pathname === "/icon-512.png"
+            ? ICON_512_B64
+            : ICON_MASKABLE_512_B64;
+      return withSecurityHeaders(
+        new Response(decodeBase64Bytes(b64), {
+          headers: {
+            "Content-Type": "image/png",
             "Cache-Control": "public, max-age=86400",
           },
         })

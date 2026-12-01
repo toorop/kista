@@ -23,8 +23,9 @@ export function renderHtml(config: KistaConfig): string {
   <meta name="apple-mobile-web-app-title" content="${title}" />
   <title>${title}</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-  <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
   <link rel="stylesheet" href="/assets/styles.css?v=${v}" />
   <script>
     (function () {

@@ -10,9 +10,19 @@ export const KISTA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="
   <circle cx="256" cy="231" r="8" fill="#d4975a"/>
 </svg>`;
 
+export function decodeBase64Bytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
 export function buildManifest(config: KistaConfig): string {
   return JSON.stringify(
     {
+      id: "/",
       name: config.siteTitle,
       short_name: config.siteTitle,
       description: "Read-only personal cloud vault explorer on Cloudflare R2",
@@ -23,10 +33,28 @@ export function buildManifest(config: KistaConfig): string {
       theme_color: "#0f1115",
       icons: [
         {
+          src: "/icon-192.png",
+          sizes: "192x192",
+          type: "image/png",
+          purpose: "any",
+        },
+        {
+          src: "/icon-512.png",
+          sizes: "512x512",
+          type: "image/png",
+          purpose: "any",
+        },
+        {
+          src: "/icon-maskable-512.png",
+          sizes: "512x512",
+          type: "image/png",
+          purpose: "maskable",
+        },
+        {
           src: "/icon.svg",
           sizes: "any",
           type: "image/svg+xml",
-          purpose: "any maskable",
+          purpose: "any",
         },
       ],
     },
@@ -37,13 +65,22 @@ export function buildManifest(config: KistaConfig): string {
 
 /**
  * Security-conscious PWA Service Worker:
- * - Caches ONLY the static App Shell (HTML, JS, CSS, icon, manifest).
+ * - Caches ONLY the static App Shell (HTML, JS, CSS, icons, manifest).
  * - NEVER persists private /api/* or /raw/* files on disk.
  * - Handles Cloudflare Access session expiration cleanly without trapping redirects.
  */
 export function buildServiceWorker(version: string): string {
   return `const CACHE_NAME = 'kista-shell-${version}';
-const SHELL_URLS = ['/', '/assets/styles.css?v=${version}', '/assets/app.js?v=${version}', '/icon.svg', '/manifest.webmanifest'];
+const SHELL_URLS = [
+  '/',
+  '/assets/styles.css?v=${version}',
+  '/assets/app.js?v=${version}',
+  '/icon.svg',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-512.png',
+  '/manifest.webmanifest'
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -81,8 +118,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for versioned static UI assets
-  if (url.pathname.startsWith('/assets/') || url.pathname === '/icon.svg' || url.pathname === '/manifest.webmanifest') {
+  // Cache-first for static UI assets
+  if (
+    url.pathname.startsWith('/assets/') ||
+    url.pathname === '/icon.svg' ||
+    url.pathname === '/icon-192.png' ||
+    url.pathname === '/icon-512.png' ||
+    url.pathname === '/icon-maskable-512.png' ||
+    url.pathname === '/manifest.webmanifest'
+  ) {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;
