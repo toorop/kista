@@ -459,7 +459,8 @@ button, input, select {
 
 .file-list-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px 144px 72px;
+  grid-template-columns: minmax(0, 1fr) 96px 132px 72px;
+  column-gap: 24px;
   align-items: center;
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
@@ -493,11 +494,13 @@ button, input, select {
 
 .sort-col.right {
   justify-content: flex-end;
+  width: 100%;
 }
 
 .file-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px 144px 72px;
+  grid-template-columns: minmax(0, 1fr) 96px 132px 72px;
+  column-gap: 24px;
   align-items: center;
   padding: 0 14px;
   min-height: 42px;
@@ -574,7 +577,6 @@ button, input, select {
 
 .file-size {
   text-align: right;
-  padding-right: 12px;
 }
 
 .file-row-actions {
