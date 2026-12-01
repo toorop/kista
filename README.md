@@ -1,0 +1,404 @@
+# Kista
+
+> **Near real-time off-site backup of any local folder to Cloudflare R2 — with a 30-day trash and a fast, read-only Cloudflare Worker PWA file explorer.**
+
+*Kista* (Old Norse / Swedish for *"chest"*) mirrors any local directory on your server or workstation into a private **Cloudflare R2** bucket as plain, unmodified files, and puts a clean, read-only **Progressive Web App** in front of it on a **Cloudflare Worker** protected by **Cloudflare Access (Zero Trust)**.
+
+Unlike opaque archive-only backup formats, Kista lets you open your browser (desktop or smartphone) during an outage — or simply on the go — to read your Markdown notes, inspect PDFs and photos, search across thousands of files, or download a single file or entire folder as a `.zip` with zero client software installed.
+
+---
+
+## Table of Contents
+
+1. [Features](#features)
+2. [Architecture](#architecture)
+3. [Quick Install with an AI Coding Agent](#quick-install-with-an-ai-coding-agent)
+4. [Manual Installation Guide](#manual-installation-guide)
+   - [Prerequisites](#prerequisites)
+   - [Step 1 — Cloudflare R2 Bucket, Lifecycle & API Token](#step-1--cloudflare-r2-bucket-lifecycle--api-token)
+   - [Step 2 — Install the Sync Engine (`sync/`)](#step-2--install-the-sync-engine-sync)
+   - [Step 3 — Deploy the Cloudflare Worker (`worker/`)](#step-3--deploy-the-cloudflare-worker-worker)
+   - [Step 4 — Protect with Cloudflare Access (Zero Trust)](#step-4--protect-with-cloudflare-access-zero-trust)
+5. [Search Query Syntax](#search-query-syntax)
+6. [PWA & Mobile Usage](#pwa--mobile-usage)
+7. [Configuration Reference](#configuration-reference)
+8. [Cost Estimation](#cost-estimation)
+9. [Disaster Recovery & Restoring Files](#disaster-recovery--restoring-files)
+10. [Troubleshooting](#troubleshooting)
+11. [Development & Testing](#development--testing)
+12. [License](#license)
+
+---
+
+## Features
+
+### Sync Engine (`sync/`)
+- **Works with any local folder** — personal documents, home server data, Obsidian vaults, photo libraries, or a folder managed by Syncthing.
+- **Near real-time event-driven sync** — watches filesystem changes via `inotifywait` on Linux (or `fswatch` on macOS/BSD, plus an optional Syncthing `/rest/events` mode) with configurable **debounce** (default `45s`) and **max-wait cap** (`300s`).
+- **Overlap & safety guarantees** — `flock` prevents concurrent runs, `--delete-after` avoids premature deletes on network errors, and a `systemd` timer runs a safety-net sync every 6 hours.
+- **30-day accidental deletion protection** — deleted or overwritten files are automatically moved to `_trash/YYYY-MM-DD/...` via `rclone --backup-dir` and purged automatically by an R2 Object Lifecycle Rule after 30 days.
+- **Zero-database search & wikilinks index** — a zero-dependency Python 3 script builds two compact gzipped JSON indexes (`_kista/meta.json.gz` and `_kista/fulltext.json.gz`) right after each sync. No D1, KV, or external search service required.
+
+### Read-Only Web Explorer & PWA (`worker/`)
+- **Strictly read-only** — refuses mutating HTTP methods (`405`), preventing accidental edits or sync conflicts.
+- **Zero external CDN dependencies** — self-contained ~56 KiB gzipped Cloudflare Worker bundle (`marked` + `DOMPurify` bundled at build time), strict `Content-Security-Policy`, and `sandbox` CSP on raw `.html`/`.svg` previews.
+- **Rich built-in previewers**:
+  - **Markdown & Obsidian**: formatted YAML frontmatter card with clickable `#tags`, GFM tables & task lists, Obsidian callouts (`> [!info]`, `> [!warning]`, etc.), resolved wikilinks `[[Note]]` and embedded images `![[photo.png]]` with lightbox zoom, automatic Table of Contents on wide screens, and Raw/Rendered toggle.
+  - **Images**: clean viewer with dimensions, lightbox zoom, and Previous/Next keyboard navigation (`←` / `→`).
+  - **PDF**: native inline browser rendering.
+  - **Code & text**: monospace with line numbers, wrap toggle, and copy button.
+  - **Audio & video**: native player backed by HTTP `Range` (`206 Partial Content`) streaming from R2.
+- **Streaming folder `.zip` download** — downloads any folder (including trash snapshots) as a UTF-8 `.zip` streamed directly from R2 with constant ~64 KiB Worker memory usage and configurable safety limits.
+- **Deep search (`⌘K` / `/`)** — searches all filenames, paths, Markdown/text full-text content, titles, aliases, headings, and `#tags` with accent-insensitivity, highlighted snippets, scope filtering, type filtering, regex mode, and optional trash search.
+- **Mobile-first PWA** — installable on Android/iOS home screens, Dark mode by default + warm Light mode, thumb-friendly mobile navigation bar, and device-local **Pinned (`★`) & Recent** shortcuts (stored in `localStorage`) for 1-tap access to cheat-sheets on the go.
+- **Defense-in-depth security** — sits behind **Cloudflare Access (Zero Trust)** AND optionally verifies Cloudflare Access `RS256` JWT signatures + `AUD` directly inside the Worker.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Local["Local Folder\n(Linux / macOS)"] -->|"inotify / fswatch\n+ debounce + flock"| Sync["rclone sync\n+ kista-index.py"]
+    Sync -->|"Plain files +\n_trash/YYYY-MM-DD/ +\n_kista/*.json.gz"| R2["Cloudflare R2\n(Private Bucket +\n30d Lifecycle Rule)"]
+    User["Desktop & Mobile\n(Browser / PWA)"] -->|"HTTPS + OTP / IdP"| Access["Cloudflare Access\n(Zero Trust)"]
+    Access -->|"Verified JWT"| Worker["Cloudflare Worker\n(Read-Only Explorer,\nSearch, Streaming ZIP)"]
+    Worker <-->|"Direct R2 Binding"| R2
+```
+
+**Why this design?**
+- **Zero lock-in**: Your R2 bucket contains your real files in their original folder hierarchy. Even if you delete the Worker, any S3/R2 tool (`rclone`, AWS CLI, Cloudflare Dashboard) can browse and restore everything immediately.
+- **Zero server exposure**: Your home server / workstation only makes outbound HTTPS calls to R2. No open inbound ports, no tunnels, no reverse proxy needed.
+- **Tiny footprint**: Runs natively on Linux with `rclone`, `inotify-tools`, `python3`, and `systemd` — no Docker overhead required (though you are free to containerize `sync/` if you run a NAS).
+
+---
+
+## Quick Install with an AI Coding Agent
+
+Don't want to configure everything by hand? Clone this repository, open it in your favorite AI coding agent (**Claude Code**, **Antigravity**, **Codex**, **Cursor**, etc. — ideally with the Cloudflare MCP or `wrangler` authenticated), and paste this prompt:
+
+```markdown
+I want to deploy Kista (from this repository) to back up one of my local folders
+to Cloudflare R2 and expose the read-only PWA file explorer on a custom subdomain
+behind Cloudflare Access (Zero Trust).
+
+Work step by step and ask for my confirmation before each major step:
+
+1. Ask me for:
+   - The machine/path of the local folder to back up (local machine or SSH host)
+   - My Cloudflare domain and desired subdomain (e.g. kista.example.com)
+   - My preferred trash prefix (default: _trash) and site title (default: Kista)
+   - The email address(es) allowed to log in via Cloudflare Access
+
+2. Provision Cloudflare R2:
+   - Create a private R2 bucket (closest region to me, Standard storage class)
+   - Add two R2 Object Lifecycle rules:
+     a) Delete objects under `<TRASH_PREFIX>/` after 30 days (2592000s)
+     b) Abort incomplete multipart uploads after 7 days (604800s)
+   - Guide me to create a scoped R2 API token (Object Read & Write on this bucket ONLY)
+     and avoid exposing secrets in chat or git.
+
+3. Install and configure `sync/` natively on the source machine:
+   - IMPORTANT: On Debian/Ubuntu, do NOT use the outdated apt `rclone` package (e.g. 1.60.1
+     fails with HTTP 501 on R2 HEAD ?versionId=). Install the latest official rclone
+     via https://rclone.org/install.sh.
+   - Install `inotify-tools` (Linux) or `fswatch` (macOS), copy `sync/` scripts to
+     `/usr/local/lib/kista/`, write `/etc/kista/{config.env,rclone.conf,rclone-excludes.txt}`
+     with `chmod 600` on `rclone.conf`, raise `fs.inotify.max_user_watches` to `262144`
+     on Linux, install and enable the systemd units (`kista-watch.service`,
+     `kista-sync.service`, `kista-sync.timer`), test R2 connectivity, and launch
+     the initial sync.
+
+4. Secure and deploy `worker/`:
+   - FIRST create the Cloudflare Access Self-Hosted application on my chosen subdomain
+     with an Allow policy for my email(s) (session duration 720h) and capture its AUD tag.
+   - Create `worker/wrangler.jsonc` (git-ignored) from `worker/wrangler.example.jsonc`
+     with my bucket, custom domain, `workers_dev: false`, `ACCESS_TEAM_DOMAIN`, and
+     `ACCESS_AUD`.
+   - Run `npm install`, `npm test`, and `npm run deploy` inside `worker/`.
+   - Verify that unauthenticated requests to the custom domain return HTTP 302
+     redirecting to Cloudflare Access.
+
+5. Ensure no personal data, domains, IPs, account IDs, or secrets are tracked by git.
+```
+
+---
+
+## Manual Installation Guide
+
+### Prerequisites
+
+- A **Cloudflare account** with:
+  - A domain managed on Cloudflare DNS
+  - **Cloudflare R2** enabled
+  - **Cloudflare Zero Trust / Access** enabled (Free tier covers up to 50 users)
+- On the **source machine** (Linux primary target; macOS also supported):
+  - **`rclone` >= 1.66** (latest official release recommended — see warning below)
+  - **`inotify-tools`** on Linux (`apt install inotify-tools`), or **`fswatch`** on macOS (`brew install fswatch`)
+  - **`python3`** (3.10+, standard library only)
+  - **`flock`** (`util-linux`, preinstalled on Linux)
+  - **`curl` & `jq`** (only needed if using optional `syncthing` watch mode)
+- On the **machine deploying the Worker**:
+  - **Node.js 20+** and `npm`
+  - **Wrangler CLI** (`npm i -g wrangler` and `wrangler login`)
+
+> **Important warning for Ubuntu 24.04 / Debian users:**  
+> Do **not** install `rclone` via `apt install rclone`. Ubuntu 24.04 ships `rclone 1.60.1`, which triggers `HTTP 501 Not Implemented` errors against Cloudflare R2 (`HEAD ?versionId=...` after `PUT`). Always install the latest official binary:
+> ```bash
+> curl -fsS https://rclone.org/install.sh | sudo bash
+> ```
+
+---
+
+### Step 1 — Cloudflare R2 Bucket, Lifecycle & API Token
+
+1. **Create a private R2 bucket** (e.g. `kista`) in the region closest to you (`Standard` storage class). Keep **Public Development URL (`r2.dev`)** and **Custom Domains** on the bucket **disabled** — all access goes through the Worker.
+2. **Add Object Lifecycle Rules** (Bucket → *Settings* → *Object lifecycle rules*):
+   - **Rule 1 (`purge-trash-30d`)**: Prefix `_trash/` (or your custom `TRASH_PREFIX`), action **Delete uploaded objects after 30 days**.
+   - **Rule 2 (`abort-incomplete-multipart-7d`)**: Prefix *(empty / all objects)*, action **Abort incomplete multipart uploads after 7 days**.
+3. **Create a scoped R2 API Token** (*R2* → *Manage R2 API Tokens* → *Create API Token*):
+   - **Permissions**: **Object Read & Write** *(least privilege — do not grant Admin permissions)*
+   - **Specify bucket(s)**: Apply to **specific buckets only** → select your bucket (`kista`)
+   - Note down the **Access Key ID**, **Secret Access Key**, and your **Cloudflare Account ID**.
+
+---
+
+### Step 2 — Install the Sync Engine (`sync/`)
+
+#### 1. Install dependencies (Linux)
+```bash
+sudo apt-get update && sudo apt-get install -y inotify-tools unzip python3
+curl -fsS https://rclone.org/install.sh | sudo bash
+rclone version
+```
+
+#### 2. Install Kista scripts
+```bash
+sudo install -d -m 755 /usr/local/lib/kista /etc/kista
+sudo install -m 755 sync/kista-sync.sh sync/kista-watch.sh sync/kista-index.py /usr/local/lib/kista/
+sudo install -m 644 sync/rclone-excludes.txt.example /etc/kista/rclone-excludes.txt
+sudo install -m 644 sync/config.env.example /etc/kista/config.env
+```
+
+#### 3. Configure R2 credentials (`/etc/kista/rclone.conf`)
+Copy `sync/rclone.conf.example` to `/etc/kista/rclone.conf` and fill in your credentials:
+```ini
+[kista-r2]
+type = s3
+provider = Cloudflare
+access_key_id = YOUR_R2_ACCESS_KEY_ID
+secret_access_key = YOUR_R2_SECRET_ACCESS_KEY
+endpoint = https://YOUR_CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com
+acl = private
+no_check_bucket = true
+```
+Lock down permissions (replace `YOUR_USER` with the Unix user owning your files):
+```bash
+sudo chown YOUR_USER:YOUR_USER /etc/kista/rclone.conf
+sudo chmod 600 /etc/kista/rclone.conf
+```
+Test connectivity:
+```bash
+rclone --config /etc/kista/rclone.conf lsd kista-r2:kista
+```
+
+#### 4. Configure `/etc/kista/config.env`
+Edit `/etc/kista/config.env` and set at minimum:
+```bash
+KISTA_SOURCE_DIR="/path/to/your/folder"
+KISTA_R2_REMOTE="kista-r2"
+KISTA_R2_BUCKET="kista"
+KISTA_RCLONE_CONFIG="/etc/kista/rclone.conf"
+KISTA_TRASH_PREFIX="_trash"
+KISTA_META_PREFIX="_kista"
+KISTA_EXCLUDES_FILE="/etc/kista/rclone-excludes.txt"
+KISTA_WATCH_MODE="auto"
+```
+
+#### 5. Raise `inotify` watch limit (Linux, recommended for large folder trees)
+```bash
+echo 'fs.inotify.max_user_watches = 262144' | sudo tee /etc/sysctl.d/99-kista-inotify.conf
+sudo sysctl -p /etc/sysctl.d/99-kista-inotify.conf
+```
+
+#### 6. Install and enable `systemd` units
+Replace `YOUR_USER` with your Unix username:
+```bash
+sed "s/YOUR_USER/$USER/g" sync/systemd/kista-watch.service | sudo tee /etc/systemd/system/kista-watch.service >/dev/null
+sed "s/YOUR_USER/$USER/g" sync/systemd/kista-sync.service  | sudo tee /etc/systemd/system/kista-sync.service  >/dev/null
+sudo cp sync/systemd/kista-sync.timer /etc/systemd/system/kista-sync.timer
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now kista-sync.timer
+sudo systemctl enable --now kista-watch.service
+```
+
+#### 7. Run the initial sync (optional dry-run first)
+```bash
+# Optional dry-run preview
+/usr/local/lib/kista/kista-sync.sh --dry-run
+
+# Launch initial full sync in background via systemd
+sudo systemctl start --no-block kista-sync.service
+journalctl -u kista-sync -f
+```
+
+> **macOS note**: `kista-watch.sh` automatically uses `fswatch` when `KISTA_WATCH_MODE="auto"`. Install via `brew install rclone fswatch`, place configs in `~/.config/kista/`, and run `kista-watch.sh` via `launchd` (plus a periodic `launchd` job for `kista-sync.sh`).
+
+---
+
+### Step 3 — Deploy the Cloudflare Worker (`worker/`)
+
+1. Copy the template config (note: `worker/wrangler.jsonc` is ignored by `.gitignore` so personal domains and Access IDs are never committed):
+   ```bash
+   cd worker
+   cp wrangler.example.jsonc wrangler.jsonc
+   ```
+2. Edit `worker/wrangler.jsonc`:
+   - Set `routes[0].pattern` to your subdomain (e.g. `kista.example.com`).
+   - Set `r2_buckets[0].bucket_name` to your R2 bucket name.
+   - Ensure `TRASH_PREFIX` and `META_PREFIX` match `/etc/kista/config.env`.
+   - Leave `workers_dev: false` so the Worker is only reachable on your Access-protected custom domain.
+   - After Step 4 below, fill in `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` for defense-in-depth JWT verification.
+3. Install dependencies, run tests, and deploy:
+   ```bash
+   npm install
+   npm test
+   npm run deploy
+   ```
+   Cloudflare automatically creates the DNS record and TLS certificate for your custom domain.
+
+---
+
+### Step 4 — Protect with Cloudflare Access (Zero Trust)
+
+> **Security best practice**: Create the Cloudflare Access application **before** (or immediately alongside) deploying the Worker so the subdomain is never publicly accessible.
+
+1. Go to **Cloudflare Zero Trust** → **Access** → **Applications** → **Add an application** → **Self-hosted**.
+2. Set:
+   - **Application name**: `Kista`
+   - **Session duration**: `1 month` (`720h`) — recommended for comfortable mobile PWA usage
+   - **Application domain**: `kista.example.com`
+3. Add an **Allow** policy matching your email address(es) (e.g. **Include → Emails → `you@example.com`**) with your preferred Identity Provider (One-Time PIN email works out of the box with zero external setup).
+4. Save the application and copy its **Application Audience (`AUD`) Tag** and your **Team Domain** (`https://<your-team>.cloudflareaccess.com`).
+5. Paste both into `worker/wrangler.jsonc`:
+   ```jsonc
+   "ACCESS_TEAM_DOMAIN": "https://your-team.cloudflareaccess.com",
+   "ACCESS_AUD": "your-access-application-aud-tag"
+   ```
+   Then re-run `npm run deploy`.
+6. Verify protection from a terminal:
+   ```bash
+   curl -sI https://kista.example.com/ | grep -iE '^(HTTP/|location:)'
+   # Expected: HTTP/2 302 -> https://your-team.cloudflareaccess.com/cdn-cgi/access/login/...
+   ```
+
+---
+
+## Search Query Syntax
+
+Open search anytime with **`⌘K`** / **`Ctrl+K`**, **`/`**, or the mobile **Search** tab:
+
+| Syntax | Behavior | Example |
+|---|---|---|
+| Multiple words | Logical `AND` across filenames, paths, titles, aliases, headings, tags, and content (accent-insensitive) | `cloudflare backup` |
+| `"exact phrase"` | Matches an exact phrase | `"lifecycle rule"` |
+| `#tag` or `tag:name` | Filters Markdown files by frontmatter or inline `#tags` | `#kista` |
+| `ext:extension` | Filters by file extension | `ext:pdf` |
+| `-word` | Excludes matches containing `word` | `invoice -draft` |
+| **Regex** checkbox | Evaluates query as a case-insensitive regular expression | `^2026-\d{2}` |
+| **In folder** checkbox | Scopes results to the currently open folder | *(toggle)* |
+| **Trash** checkbox | Also searches deleted files inside `_trash/` via live R2 scan | *(toggle)* |
+
+---
+
+## PWA & Mobile Usage
+
+Kista is designed to work as an installable Progressive Web App:
+- **Android (Chrome/Brave)** / **iOS (Safari)**: open your Kista URL → **Add to Home Screen** / **Install App**.
+- **Pin (`★`)** your frequently consulted Markdown cheat-sheets or folders — pins and recent files are stored locally in `localStorage` on your device (never written to the server).
+- **Privacy-first Service Worker**: caches only the static UI App Shell (`/`, `/assets/*`, `/icon.svg`, `/manifest.webmanifest`). **Private files (`/raw/*`) and API responses (`/api/*`) are never persisted in browser Cache Storage**, and expired Cloudflare Access sessions redirect cleanly to sign back in.
+
+---
+
+## Configuration Reference
+
+### Sync (`sync/config.env`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `KISTA_SOURCE_DIR` | *(required)* | Local directory to mirror to R2 |
+| `KISTA_R2_REMOTE` | `kista-r2` | Section name in `rclone.conf` |
+| `KISTA_R2_BUCKET` | `kista` | Target R2 bucket name |
+| `KISTA_RCLONE_CONFIG` | *(empty)* | Optional path to dedicated `rclone.conf` |
+| `KISTA_TRASH_PREFIX` | `_trash` | R2 folder prefix for deleted/overwritten files |
+| `KISTA_META_PREFIX` | `_kista` | R2 folder prefix for search & wikilink indexes |
+| `KISTA_EXCLUDES_FILE` | `/etc/kista/rclone-excludes.txt` | rclone exclude patterns file |
+| `KISTA_TRANSFERS` / `KISTA_CHECKERS` | `8` / `16` | rclone concurrency settings |
+| `KISTA_WATCH_MODE` | `auto` | `auto` (`inotify` on Linux / `fswatch` on macOS), `inotify`, `fswatch`, or `syncthing` |
+| `KISTA_DEBOUNCE_SECONDS` | `45` | Quiet window before triggering sync after a change |
+| `KISTA_MAX_WAIT_SECONDS` | `300` | Max wait during continuous edits before forcing sync |
+| `KISTA_ENABLE_INDEX` | `1` | Build & upload search/wikilink indexes (`1` or `0`) |
+| `KISTA_INDEX_MAX_FILE_BYTES` | `262144` | Max bytes per text/Markdown file indexed for full-text search |
+
+### Worker (`worker/wrangler.jsonc` `vars`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `SITE_TITLE` | `Kista` | Display title in header and PWA manifest |
+| `TRASH_PREFIX` | `_trash` | Must match `KISTA_TRASH_PREFIX` |
+| `META_PREFIX` | `_kista` | Must match `KISTA_META_PREFIX` |
+| `MAX_ZIP_BYTES` | `536870912` | Max total uncompressed bytes for folder `.zip` (512 MB) |
+| `MAX_ZIP_FILES` | `2000` | Max file count for folder `.zip` |
+| `ACCESS_TEAM_DOMAIN` | *(empty)* | Cloudflare Access team URL for in-Worker JWT verification |
+| `ACCESS_AUD` | *(empty)* | Cloudflare Access Application `AUD` tag for in-Worker JWT verification |
+
+---
+
+## Cost Estimation
+
+Cloudflare R2 has **zero egress fees**. For a typical personal folder (e.g. **12–20 GB**, **~20,000 files**):
+- **R2 Storage**: 10 GB free/month, then `$0.015 / GB / month` → **~$0.03–$0.15 / month**.
+- **R2 Operations**: 1M Class A & 10M Class B free/month. With `--fast-list`, listing 20,000 files takes ~20 Class A requests — comfortably inside the free tier.
+- **Cloudflare Workers**: Free tier (100k req/day) or Workers Paid (`$5/month`, higher CPU limit for large streaming ZIPs).
+- **Cloudflare Access (Zero Trust)**: Free up to 50 users.
+
+---
+
+## Disaster Recovery & Restoring Files
+
+- **Single file or folder**: Open Kista in any browser, navigate to the file (or open the **Trash** tab for files deleted in the last 30 days), and click **Download** or **Download .zip**.
+- **Full restore to a new machine**:
+  ```bash
+  rclone --config /path/to/rclone.conf copy kista-r2:kista /path/to/restore \
+    --exclude "/_trash/**" \
+    --exclude "/_kista/**" \
+    --fast-list --transfers 8 --progress
+  ```
+
+---
+
+## Troubleshooting
+
+- **`Failed to copy: NotImplemented: status code: 501` in `rclone` logs**: You are running an outdated `rclone` (such as Ubuntu 24.04's apt `1.60.1`). Upgrade via `curl -fsS https://rclone.org/install.sh | sudo bash`.
+- **`inotifywait` fails with `No space left on device`**: Raise `fs.inotify.max_user_watches` (see Step 2.5).
+- **Search says *"live R2 filename scan — index not built yet"***: Wait for `kista-sync.sh` to finish its first run, or run `/usr/local/lib/kista/kista-sync.sh --index-only` to upload `_kista/{meta,fulltext}.json.gz` immediately.
+- **Worker returns `401 Unauthorized` after setting `ACCESS_AUD`**: Verify that `ACCESS_TEAM_DOMAIN` has no trailing slash (e.g. `https://myteam.cloudflareaccess.com`) and matches the exact Access application's `AUD` tag.
+
+---
+
+## Development & Testing
+
+```bash
+cd worker
+npm install
+npm run typecheck   # Builds client bundle + runs TypeScript strict check
+npm test            # Runs Vitest unit & integration test suite
+npm run dev         # Local Wrangler preview (set ACCESS_AUD="" for local testing)
+```
+
+---
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

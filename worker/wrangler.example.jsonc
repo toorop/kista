@@ -1,0 +1,41 @@
+{
+  // Copy this file to wrangler.jsonc (ignored by git) and fill in your settings.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kista",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-05-01",
+  "workers_dev": false,
+
+  // Expose the Worker on your custom domain (Cloudflare creates the DNS record automatically)
+  "routes": [
+    {
+      "pattern": "kista.example.com",
+      "custom_domain": true
+    }
+  ],
+
+  // Bind your private R2 backup bucket
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "kista"
+    }
+  ],
+
+  "vars": {
+    // Display title in the header
+    "SITE_TITLE": "Kista",
+    // Must match KISTA_TRASH_PREFIX in sync/config.env (no leading/trailing slash)
+    "TRASH_PREFIX": "_trash",
+    // Must match KISTA_META_PREFIX in sync/config.env (no leading/trailing slash)
+    "META_PREFIX": "_kista",
+    // Streaming folder ZIP limits (default: 512 MB and 2,000 files)
+    "MAX_ZIP_BYTES": "536870912",
+    "MAX_ZIP_FILES": "2000",
+    // Optional defense-in-depth Cloudflare Access JWT verification.
+    // Set both ACCESS_TEAM_DOMAIN (e.g. "https://myteam.cloudflareaccess.com")
+    // and ACCESS_AUD (your Access application's AUD tag) in production.
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
+  }
+}

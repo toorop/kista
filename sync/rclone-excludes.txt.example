@@ -1,0 +1,15 @@
+# Technical / temporary files excluded from rclone sync to Cloudflare R2
+# Copy to /etc/kista/rclone-excludes.txt (or ~/.config/kista/rclone-excludes.txt)
+
+.stfolder/**
+.stfolder
+.stignore
+.stversions/**
+.syncthing.*.tmp
+~syncthing~*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~

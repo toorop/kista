@@ -1,0 +1,27 @@
+# Local deployment configs & secrets (never commit personal domains, account IDs, or credentials)
+.env
+.env.*
+!.env.example
+sync/config.env
+sync/rclone.conf
+sync/rclone-excludes.txt
+worker/wrangler.jsonc
+worker/wrangler.toml
+worker/.dev.vars
+
+# Build & dependencies
+node_modules/
+worker/dist/
+worker/.wrangler/
+worker/src/ui/generated-assets.ts
+*.tsbuildinfo
+
+# Python / OS / Editor
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

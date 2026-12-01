@@ -1,0 +1,13 @@
+# Example rclone configuration for Cloudflare R2
+# Copy to ~/.config/rclone/rclone.conf (or /etc/kista/rclone.conf) with chmod 600.
+# Create a scoped R2 API token (Object Read & Write on your Kista bucket only)
+# in Cloudflare Dashboard -> R2 -> Manage R2 API Tokens.
+
+[kista-r2]
+type = s3
+provider = Cloudflare
+access_key_id = YOUR_R2_ACCESS_KEY_ID
+secret_access_key = YOUR_R2_SECRET_ACCESS_KEY
+endpoint = https://YOUR_CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com
+acl = private
+no_check_bucket = true

@@ -1,0 +1,24 @@
+{
+  "name": "kista-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Kista — Read-only Cloudflare Worker file explorer for Cloudflare R2 backups",
+  "type": "module",
+  "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "typecheck": "npm run build:client && tsc --noEmit",
+    "test": "npm run build:client && vitest run",
+    "dev": "npm run build:client && wrangler dev",
+    "deploy": "npm run build:client && wrangler deploy"
+  },
+  "dependencies": {
+    "dompurify": "^3.2.6",
+    "marked": "^15.0.12"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250529.0",
+    "esbuild": "^0.25.5",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.4"
+  }
+}

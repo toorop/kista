@@ -1,0 +1,15 @@
+[Unit]
+Description=Kista periodic safety-net Cloudflare R2 sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Adjust User/Group and paths to match your installation
+User=YOUR_USER
+Group=YOUR_USER
+Environment=KISTA_CONFIG=/etc/kista/config.env
+ExecStart=/usr/local/lib/kista/kista-sync.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
