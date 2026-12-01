@@ -108,14 +108,16 @@ flowchart LR
 
 ## Quick Install with an AI Coding Agent
 
-Don't want to configure everything by hand? Clone this repository, open it in your favorite AI coding agent (**Claude Code**, **Antigravity**, **Codex**, **Cursor**, etc. — ideally with the Cloudflare MCP or `wrangler` authenticated), and paste this prompt:
+Don't want to configure everything by hand? Open your favorite AI coding agent (**Claude Code**, **Antigravity**, **Codex**, **Cursor**, etc. — ideally with the Cloudflare MCP or `wrangler` authenticated) in any directory and paste this prompt directly:
 
 ```markdown
-I want to deploy Kista (from this repository) to back up one of my local folders
-to Cloudflare R2 and expose the read-only PWA file explorer on a custom subdomain
-behind Cloudflare Access (Zero Trust).
+I want to deploy Kista (https://github.com/toorop/kista) to back up one of my local
+folders to Cloudflare R2 and expose the read-only PWA file explorer on a custom
+subdomain behind Cloudflare Access (Zero Trust).
 
-Work step by step and ask for my confirmation before each major step:
+First, clone https://github.com/toorop/kista locally (unless we are already inside
+the cloned repository). Then work step by step and ask for my confirmation before
+each major step:
 
 1. Ask me for:
    - The machine/path of the local folder to back up (local machine or SSH host)
