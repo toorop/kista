@@ -77,6 +77,9 @@ Switch cleanly between Dark and warm Paper Light modes, download any folder as a
 - **Zero external CDN dependencies** — self-contained ~56 KiB gzipped Cloudflare Worker bundle (`marked` + `DOMPurify` bundled at build time), strict `Content-Security-Policy`, and `sandbox` CSP on raw `.html`/`.svg` previews.
 - **Rich built-in previewers**:
   - **Markdown & Obsidian**: formatted YAML frontmatter card with clickable `#tags`, GFM tables & task lists, Obsidian callouts (`> [!info]`, `> [!warning]`, etc.), resolved wikilinks `[[Note]]` and embedded images `![[photo.png]]` with lightbox zoom, automatic Table of Contents on wide screens, and Raw/Rendered toggle.
+  - **EPUB e-books** *(lazy-loaded)*: built-in EPUB 2 & EPUB 3 reader with interactive Table of Contents, chapter navigation (`←` / `→`), embedded images/covers, font size controls (`A−` / `A+`), Dark/Light theme adaptation, and automatic last-chapter memory in `localStorage`.
+  - **CSV / TSV**: interactive sortable and filterable table view (auto-detects `,`, `;`, and tabs) with Table/Raw toggle.
+  - **ZIP archives**: inline archive contents inspector reading only the ZIP Central Directory via HTTP `Range` (never downloads the full archive just to list its files).
   - **Images**: clean viewer with dimensions, lightbox zoom, and Previous/Next keyboard navigation (`←` / `→`).
   - **PDF**: native inline browser rendering.
   - **Code & text**: monospace with line numbers, wrap toggle, and copy button.

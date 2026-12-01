@@ -283,6 +283,11 @@ describe("worker HTTP router", () => {
     const pngBytes = new Uint8Array(await icon192.arrayBuffer());
     expect(Array.from(pngBytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
+    const epubAsset = await worker.fetch(new Request("https://kista.test/assets/epub.js"), env);
+    expect(epubAsset.status).toBe(200);
+    expect(epubAsset.headers.get("Content-Type")).toContain("text/javascript");
+    expect((await epubAsset.text()).length).toBeGreaterThan(1000);
+
     // Read-only enforcement
     const del = await worker.fetch(new Request("https://kista.test/raw/Notes/Welcome.md", { method: "DELETE" }), env);
     expect(del.status).toBe(405);

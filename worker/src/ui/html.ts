@@ -13,7 +13,7 @@ export function renderHtml(config: KistaConfig): string {
   const title = escapeHtml(config.siteTitle);
   const v = ASSET_VERSION;
   return `<!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-v="${v}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />

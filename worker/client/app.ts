@@ -142,6 +142,7 @@ const state = {
   sortDir: "asc" as "asc" | "desc",
   localFilter: "",
   mdRawMode: false,
+  csvRawMode: false,
   codeWrap: false,
   sidebarCollapsed: localStorage.getItem(SIDEBAR_KEY) === "1",
   // Search modal state
@@ -273,6 +274,9 @@ function getExt(path: string): string {
 function getCategory(path: string): string {
   const ext = getExt(path);
   if (ext === "md" || ext === "markdown") return "md";
+  if (ext === "epub") return "epub";
+  if (ext === "csv" || ext === "tsv") return "csv";
+  if (ext === "zip") return "zip";
   if (["png", "jpg", "jpeg", "webp", "gif", "svg", "avif", "bmp", "ico"].includes(ext)) return "image";
   if (ext === "pdf") return "pdf";
   if (["mp3", "wav", "ogg", "m4a", "flac", "aac"].includes(ext)) return "audio";
@@ -281,7 +285,7 @@ function getCategory(path: string): string {
     [
       "txt", "json", "yaml", "yml", "toml", "ini", "cfg", "conf", "sh", "bash", "zsh",
       "py", "js", "mjs", "ts", "jsx", "tsx", "html", "htm", "css", "scss", "sql",
-      "csv", "tsv", "xml", "opf", "org", "rst", "tex", "go", "rs", "c", "cpp", "h",
+      "xml", "opf", "org", "rst", "tex", "go", "rs", "c", "cpp", "h",
       "java", "rb", "php", "lua", "log", "asc", "env", "gitignore",
     ].includes(ext)
   ) {
@@ -323,6 +327,7 @@ function navigateTo(view: "browse" | "file" | "pins", path = "", push = true): v
   state.view = view;
   state.currentPath = path.replace(/^\/+|\/+$/g, "");
   state.mdRawMode = false;
+  state.csvRawMode = false;
 
   const params = new URLSearchParams();
   if (view === "pins") {
@@ -736,7 +741,14 @@ async function renderFileView(path: string): Promise<void> {
       }</button>`
     );
   }
-  if (cat === "code" || (cat === "md" && state.mdRawMode)) {
+  if (cat === "csv") {
+    extraButtons.push(
+      `<button type="button" class="btn ${state.csvRawMode ? "btn-active" : ""}" id="btn-toggle-csv-raw">${
+        state.csvRawMode ? "Table" : "Raw"
+      }</button>`
+    );
+  }
+  if (cat === "code" || (cat === "md" && state.mdRawMode) || (cat === "csv" && state.csvRawMode)) {
     extraButtons.push(
       `<button type="button" class="btn ${state.codeWrap ? "btn-active" : ""}" id="btn-toggle-wrap">Wrap</button>`,
       `<button type="button" class="btn" id="btn-copy-text">Copy</button>`
@@ -830,6 +842,11 @@ async function renderFileView(path: string): Promise<void> {
     renderFileView(path);
   });
 
+  document.getElementById("btn-toggle-csv-raw")?.addEventListener("click", () => {
+    state.csvRawMode = !state.csvRawMode;
+    renderFileView(path);
+  });
+
   mainArea.querySelectorAll<HTMLAnchorElement>("[data-sib-path]").forEach((a) => {
     a.addEventListener("click", (ev) => {
       if (ev.metaKey || ev.ctrlKey) return;
@@ -842,7 +859,13 @@ async function renderFileView(path: string): Promise<void> {
 
   if (cat === "md" && !state.mdRawMode) {
     await renderMarkdownBody(bodyEl, path, size);
-  } else if (cat === "code" || (cat === "md" && state.mdRawMode)) {
+  } else if (cat === "epub") {
+    await renderEpubBody(bodyEl, path, size);
+  } else if (cat === "csv" && !state.csvRawMode) {
+    await renderCsvBody(bodyEl, path, size);
+  } else if (cat === "zip") {
+    await renderZipInspectorBody(bodyEl, path, size);
+  } else if (cat === "code" || (cat === "md" && state.mdRawMode) || (cat === "csv" && state.csvRawMode)) {
     await renderCodeBody(bodyEl, path, size);
   } else if (cat === "image") {
     renderImageBody(bodyEl, path);
@@ -1193,6 +1216,370 @@ function renderImageBody(container: HTMLElement, path: string): void {
   document.getElementById("btn-img-next")?.addEventListener("click", () => {
     if (next) navigateTo("file", next.path);
   });
+}
+
+// --- Lazy-loaded EPUB Reader ---
+let epubScriptPromise: Promise<void> | null = null;
+
+function loadEpubModule(): Promise<void> {
+  const win = window as unknown as {
+    KistaEpub?: {
+      render: (
+        container: HTMLElement,
+        url: string,
+        filePath: string,
+        size: number,
+        onOpenImage?: (src: string, alt: string) => void
+      ) => Promise<void>;
+    };
+  };
+  if (win.KistaEpub) return Promise.resolve();
+  if (epubScriptPromise) return epubScriptPromise;
+
+  epubScriptPromise = new Promise((resolve, reject) => {
+    const v = document.documentElement.getAttribute("data-v") || "";
+    const script = document.createElement("script");
+    script.src = `/assets/epub.js${v ? `?v=${encodeURIComponent(v)}` : ""}`;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      epubScriptPromise = null;
+      reject(new Error("Failed to load EPUB reader module"));
+    };
+    document.head.appendChild(script);
+  });
+  return epubScriptPromise;
+}
+
+async function renderEpubBody(container: HTMLElement, path: string, size: number): Promise<void> {
+  container.innerHTML = `<div class="loading-state">Loading EPUB reader…</div>`;
+  try {
+    await loadEpubModule();
+    const win = window as unknown as {
+      KistaEpub?: {
+        render: (
+          container: HTMLElement,
+          url: string,
+          filePath: string,
+          size: number,
+          onOpenImage?: (src: string, alt: string) => void
+        ) => Promise<void>;
+      };
+    };
+    if (!win.KistaEpub) throw new Error("EPUB reader unavailable");
+    await win.KistaEpub.render(container, rawUrl(path), path, size, openLightbox);
+  } catch (err) {
+    container.innerHTML = `<div class="binary-card"><strong>Could not load EPUB reader</strong><span class="dir-meta">${escapeHtml(
+      err instanceof Error ? err.message : String(err)
+    )}</span><a class="btn btn-primary" href="${rawUrl(path, true)}">${DOWNLOAD_SVG}<span>Download EPUB</span></a></div>`;
+  }
+}
+
+// --- CSV / TSV Interactive Table Viewer ---
+function parseDelimitedText(text: string, forcedDelim?: string): { headers: string[]; rows: string[][] } {
+  const firstLine = text.split(/\r?\n/, 1)[0] || "";
+  let delim = forcedDelim || ",";
+  if (!forcedDelim) {
+    const counts: Array<[string, number]> = [
+      [",", (firstLine.match(/,/g) || []).length],
+      [";", (firstLine.match(/;/g) || []).length],
+      ["\t", (firstLine.match(/\t/g) || []).length],
+    ];
+    counts.sort((a, b) => b[1] - a[1]);
+    if (counts[0]![1] > 0) delim = counts[0]![0];
+  }
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delim) {
+      row.push(field);
+      field = "";
+    } else if (ch === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+      if (rows.length > 5001) break;
+    } else if (ch === "\r") {
+      continue;
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+
+  const nonEmpty = rows.filter((r) => r.some((c) => c.trim() !== ""));
+  if (nonEmpty.length === 0) return { headers: [], rows: [] };
+  return { headers: nonEmpty[0]!, rows: nonEmpty.slice(1) };
+}
+
+async function renderCsvBody(container: HTMLElement, path: string, size: number): Promise<void> {
+  if (size > 3 * 1024 * 1024) {
+    container.innerHTML = `<div class="binary-card"><strong>CSV file exceeds 3 MB table preview limit (${formatBytes(
+      size
+    )})</strong><a class="btn btn-primary" href="${rawUrl(path, true)}">Download</a></div>`;
+    return;
+  }
+
+  const res = await fetch(rawUrl(path));
+  const text = await res.text();
+  const forcedDelim = getExt(path) === "tsv" ? "\t" : undefined;
+  const { headers, rows } = parseDelimitedText(text, forcedDelim);
+
+  if (headers.length === 0) {
+    container.innerHTML = `<div class="empty-state">Empty CSV file</div>`;
+    return;
+  }
+
+  let sortCol = -1;
+  let sortAsc = true;
+  let filterText = "";
+
+  const paintTable = () => {
+    const q = filterText.trim().toLowerCase();
+    let visible = q
+      ? rows.filter((r) => r.some((c) => c.toLowerCase().includes(q)))
+      : [...rows];
+
+    if (sortCol >= 0) {
+      const dir = sortAsc ? 1 : -1;
+      visible.sort((a, b) => {
+        const av = a[sortCol] ?? "";
+        const bv = b[sortCol] ?? "";
+        const an = Number(av.replace(",", "."));
+        const bn = Number(bv.replace(",", "."));
+        if (av !== "" && bv !== "" && !Number.isNaN(an) && !Number.isNaN(bn)) {
+          return (an - bn) * dir;
+        }
+        return av.localeCompare(bv, undefined, { numeric: true, sensitivity: "base" }) * dir;
+      });
+    }
+
+    const capped = visible.slice(0, 1000);
+    const thHtml = headers
+      .map(
+        (h, i) =>
+          `<th><button type="button" class="csv-sort-btn" data-csv-col="${i}">${escapeHtml(h)}${
+            sortCol === i ? (sortAsc ? " ↑" : " ↓") : ""
+          }</button></th>`
+      )
+      .join("");
+    const trHtml = capped
+      .map(
+        (r) =>
+          `<tr>${headers
+            .map((_, i) => `<td>${escapeHtml(r[i] ?? "")}</td>`)
+            .join("")}</tr>`
+      )
+      .join("");
+
+    const countNote =
+      visible.length > 1000
+        ? `Showing 1,000 of ${visible.length.toLocaleString()} rows`
+        : `${visible.length.toLocaleString()} row${visible.length === 1 ? "" : "s"} · ${headers.length} cols`;
+
+    const bodyWrap = document.getElementById("csv-table-wrap");
+    const countEl = document.getElementById("csv-row-count");
+    if (countEl) countEl.textContent = countNote;
+    if (bodyWrap) {
+      bodyWrap.innerHTML = `<table class="data-table"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table>`;
+      bodyWrap.querySelectorAll<HTMLButtonElement>("[data-csv-col]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const col = Number(btn.dataset.csvCol || "0");
+          if (sortCol === col) sortAsc = !sortAsc;
+          else {
+            sortCol = col;
+            sortAsc = true;
+          }
+          paintTable();
+        });
+      });
+    }
+  };
+
+  container.innerHTML = `
+    <div class="subviewer-bar">
+      <input type="search" class="inline-filter" id="csv-filter" placeholder="Filter rows…" />
+      <span class="dir-meta" id="csv-row-count"></span>
+    </div>
+    <div class="data-table-wrap" id="csv-table-wrap"></div>
+  `;
+
+  document.getElementById("csv-filter")?.addEventListener("input", (ev) => {
+    filterText = (ev.target as HTMLInputElement).value;
+    paintTable();
+  });
+
+  paintTable();
+}
+
+// --- ZIP Archive Inspector (reads Central Directory via HTTP Range — never downloads full archive) ---
+interface ZipInspectedEntry {
+  name: string;
+  size: number;
+  compressedSize: number;
+  date: Date;
+  isDir: boolean;
+}
+
+function fromDosDateTime(dosTime: number, dosDate: number): Date {
+  const sec = (dosTime & 0x1f) * 2;
+  const min = (dosTime >> 5) & 0x3f;
+  const hr = (dosTime >> 11) & 0x1f;
+  const day = dosDate & 0x1f;
+  const mon = ((dosDate >> 5) & 0x0f) - 1;
+  const yr = ((dosDate >> 9) & 0x7f) + 1980;
+  return new Date(Date.UTC(yr, Math.max(0, mon), Math.max(1, day), hr, min, sec));
+}
+
+async function fetchRangeBytes(url: string, start: number, end: number): Promise<Uint8Array> {
+  const res = await fetch(url, { headers: { Range: `bytes=${start}-${end}` } });
+  if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+async function inspectRemoteZip(url: string, totalSize: number): Promise<ZipInspectedEntry[]> {
+  if (totalSize < 22) throw new Error("Archive is too small to be a valid ZIP");
+
+  const tailStart = Math.max(0, totalSize - 65557);
+  const tail = await fetchRangeBytes(url, tailStart, totalSize - 1);
+  const tailView = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+
+  // Locate EOCD signature 0x06054b50 from the end
+  let eocdPos = -1;
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (tailView.getUint32(i, true) === 0x06054b50) {
+      eocdPos = i;
+      break;
+    }
+  }
+  if (eocdPos === -1) throw new Error("ZIP End-of-Central-Directory not found");
+
+  const cdSize = tailView.getUint32(eocdPos + 12, true);
+  const cdOffset = tailView.getUint32(eocdPos + 16, true);
+  if (cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Error("ZIP64 archives are not supported for inline inspection");
+  }
+  if (cdSize > 16 * 1024 * 1024) {
+    throw new Error("ZIP Central Directory is too large to inspect inline");
+  }
+
+  let cdBytes: Uint8Array;
+  if (cdOffset >= tailStart && cdOffset + cdSize <= totalSize) {
+    const rel = cdOffset - tailStart;
+    cdBytes = tail.subarray(rel, rel + cdSize);
+  } else {
+    cdBytes = await fetchRangeBytes(url, cdOffset, cdOffset + cdSize - 1);
+  }
+
+  const cdView = new DataView(cdBytes.buffer, cdBytes.byteOffset, cdBytes.byteLength);
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const entries: ZipInspectedEntry[] = [];
+  let pos = 0;
+
+  while (pos + 46 <= cdBytes.length) {
+    if (cdView.getUint32(pos, true) !== 0x02014b50) break;
+    const dosTime = cdView.getUint16(pos + 12, true);
+    const dosDate = cdView.getUint16(pos + 14, true);
+    const compressedSize = cdView.getUint32(pos + 20, true);
+    const size = cdView.getUint32(pos + 24, true);
+    const nameLen = cdView.getUint16(pos + 28, true);
+    const extraLen = cdView.getUint16(pos + 30, true);
+    const commentLen = cdView.getUint16(pos + 32, true);
+    const nameBytes = cdBytes.subarray(pos + 46, pos + 46 + nameLen);
+    const name = decoder.decode(nameBytes);
+    entries.push({
+      name,
+      size,
+      compressedSize,
+      date: fromDosDateTime(dosTime, dosDate),
+      isDir: name.endsWith("/"),
+    });
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+
+  return entries;
+}
+
+async function renderZipInspectorBody(container: HTMLElement, path: string, size: number): Promise<void> {
+  container.innerHTML = `<div class="loading-state">Reading ZIP contents via HTTP Range…</div>`;
+  try {
+    const entries = await inspectRemoteZip(rawUrl(path), size);
+    const filesOnly = entries.filter((e) => !e.isDir);
+    const totalUncompressed = filesOnly.reduce((acc, e) => acc + e.size, 0);
+    let filterText = "";
+
+    const paintZip = () => {
+      const q = filterText.trim().toLowerCase();
+      const filtered = q ? filesOnly.filter((e) => e.name.toLowerCase().includes(q)) : filesOnly;
+      const capped = filtered.slice(0, 1500);
+      const wrap = document.getElementById("zip-table-wrap");
+      const meta = document.getElementById("zip-meta-count");
+      if (meta) {
+        meta.textContent = `${filtered.length.toLocaleString()} file${
+          filtered.length === 1 ? "" : "s"
+        } · ${formatBytes(totalUncompressed)} uncompressed (${formatBytes(size)} archive)`;
+      }
+      if (wrap) {
+        wrap.innerHTML = `<table class="data-table">
+          <thead><tr><th>Path inside archive</th><th style="text-align:right">Size</th><th style="text-align:right">Compressed</th><th>Modified</th></tr></thead>
+          <tbody>${capped
+            .map(
+              (e) =>
+                `<tr><td class="mono-cell">${escapeHtml(e.name)}</td><td class="mono-cell" style="text-align:right">${formatBytes(
+                  e.size
+                )}</td><td class="mono-cell" style="text-align:right">${formatBytes(
+                  e.compressedSize
+                )}</td><td class="mono-cell">${formatDate(e.date.toISOString())}</td></tr>`
+            )
+            .join("")}</tbody>
+        </table>`;
+      }
+    };
+
+    container.innerHTML = `
+      <div class="subviewer-bar">
+        <input type="search" class="inline-filter" id="zip-filter" placeholder="Filter archive entries…" />
+        <span class="dir-meta" id="zip-meta-count"></span>
+      </div>
+      <div class="data-table-wrap" id="zip-table-wrap"></div>
+    `;
+
+    document.getElementById("zip-filter")?.addEventListener("input", (ev) => {
+      filterText = (ev.target as HTMLInputElement).value;
+      paintZip();
+    });
+    paintZip();
+  } catch (err) {
+    container.innerHTML = `<div class="binary-card">
+      <span class="binary-card-ext">zip</span>
+      <strong>${escapeHtml(path.split("/").pop() || "archive.zip")}</strong>
+      <span class="dir-meta">${formatBytes(size)} · ${escapeHtml(
+        err instanceof Error ? err.message : "Unable to inspect archive"
+      )}</span>
+      <a class="btn btn-primary" href="${rawUrl(path, true)}">${DOWNLOAD_SVG}<span>Download archive</span></a>
+    </div>`;
+  }
 }
 
 // --- Pinned & Recent View ---

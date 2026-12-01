@@ -7,6 +7,7 @@ import {
   APP_CSS,
   APP_JS,
   ASSET_VERSION,
+  EPUB_JS,
   ICON_192_B64,
   ICON_512_B64,
   ICON_MASKABLE_512_B64,
@@ -114,6 +115,17 @@ export default {
     if (pathname === "/assets/app.js") {
       return withSecurityHeaders(
         new Response(APP_JS, {
+          headers: {
+            "Content-Type": "text/javascript; charset=utf-8",
+            "Cache-Control": "public, max-age=31536000, immutable",
+          },
+        })
+      );
+    }
+
+    if (pathname === "/assets/epub.js") {
+      return withSecurityHeaders(
+        new Response(EPUB_JS, {
           headers: {
             "Content-Type": "text/javascript; charset=utf-8",
             "Cache-Control": "public, max-age=31536000, immutable",
