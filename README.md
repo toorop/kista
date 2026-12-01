@@ -98,16 +98,19 @@ Work step by step and ask for my confirmation before each major step:
    - Guide me to create a scoped R2 API token (Object Read & Write on this bucket ONLY)
      and avoid exposing secrets in chat or git.
 
-3. Install and configure `sync/` natively on the source machine:
-   - IMPORTANT: On Debian/Ubuntu, do NOT use the outdated apt `rclone` package (e.g. 1.60.1
+3. Install and configure `sync/` natively on the source machine (Linux or macOS):
+   - On Linux (Debian/Ubuntu): do NOT use the outdated apt `rclone` package (e.g. 1.60.1
      fails with HTTP 501 on R2 HEAD ?versionId=). Install the latest official rclone
-     via https://rclone.org/install.sh.
-   - Install `inotify-tools` (Linux) or `fswatch` (macOS), copy `sync/` scripts to
-     `/usr/local/lib/kista/`, write `/etc/kista/{config.env,rclone.conf,rclone-excludes.txt}`
-     with `chmod 600` on `rclone.conf`, raise `fs.inotify.max_user_watches` to `262144`
-     on Linux, install and enable the systemd units (`kista-watch.service`,
-     `kista-sync.service`, `kista-sync.timer`), test R2 connectivity, and launch
-     the initial sync.
+     via https://rclone.org/install.sh and install `inotify-tools`. Copy `sync/` scripts
+     to `/usr/local/lib/kista/`, write `/etc/kista/{config.env,rclone.conf,rclone-excludes.txt}`
+     with `chmod 600` on `rclone.conf`, raise `fs.inotify.max_user_watches` to `262144`,
+     and install/enable the `sync/systemd/` units (`kista-watch.service`, `kista-sync.service`,
+     `kista-sync.timer`).
+   - On macOS: install `rclone` and `fswatch` via Homebrew (`brew install rclone fswatch`),
+     copy `sync/` scripts to `~/.local/lib/kista/`, write `~/.config/kista/{config.env,rclone.conf,rclone-excludes.txt}`
+     with `chmod 600` on `rclone.conf`, and install/load the `sync/launchd/` agents
+     (`com.kista.watch.plist` and `com.kista.sync.plist`) into `~/Library/LaunchAgents/`.
+   - Test R2 connectivity (`rclone lsd`) and launch the initial sync.
 
 4. Secure and deploy `worker/`:
    - FIRST create the Cloudflare Access Self-Hosted application on my chosen subdomain
@@ -243,7 +246,59 @@ sudo systemctl start --no-block kista-sync.service
 journalctl -u kista-sync -f
 ```
 
-> **macOS note**: `kista-watch.sh` automatically uses `fswatch` when `KISTA_WATCH_MODE="auto"`. Install via `brew install rclone fswatch`, place configs in `~/.config/kista/`, and run `kista-watch.sh` via `launchd` (plus a periodic `launchd` job for `kista-sync.sh`).
+---
+
+#### Option B — macOS Installation (Homebrew + `fswatch` + `launchd`)
+
+Kista runs natively on macOS (Apple Silicon and Intel) using **`fswatch`**, **`rclone`**, Python 3, and user **`launchd`** agents (no `sudo` required, and `kista-sync.sh` automatically uses a POSIX `mkdir` lock fallback when `flock` is not installed).
+
+1. **Install dependencies via Homebrew**:
+   ```bash
+   brew install rclone fswatch
+   ```
+   *(macOS ships Python 3 via Xcode Command Line Tools — run `python3 --version` to verify, or `brew install python`.)*
+
+2. **Install scripts and configuration templates**:
+   ```bash
+   mkdir -p ~/.local/lib/kista ~/.config/kista
+   install -m 755 sync/kista-sync.sh sync/kista-watch.sh sync/kista-index.py ~/.local/lib/kista/
+   cp sync/rclone-excludes.txt.example ~/.config/kista/rclone-excludes.txt
+   cp sync/config.env.example ~/.config/kista/config.env
+   cp sync/rclone.conf.example ~/.config/kista/rclone.conf
+   chmod 600 ~/.config/kista/rclone.conf
+   ```
+
+3. **Configure R2 credentials and paths**:
+   - Fill in your R2 `access_key_id`, `secret_access_key`, and `endpoint` in `~/.config/kista/rclone.conf`.
+   - Edit `~/.config/kista/config.env` and set:
+     ```bash
+     KISTA_SOURCE_DIR="/Users/YOUR_USER/Documents/MyFolder"
+     KISTA_RCLONE_CONFIG="/Users/YOUR_USER/.config/kista/rclone.conf"
+     KISTA_EXCLUDES_FILE="/Users/YOUR_USER/.config/kista/rclone-excludes.txt"
+     KISTA_WATCH_MODE="auto"   # automatically selects fswatch on macOS
+     ```
+   - Test connectivity:
+     ```bash
+     rclone --config ~/.config/kista/rclone.conf lsd kista-r2:kista
+     ```
+
+4. **Install and start the `launchd` agents** (real-time watcher + 6h safety-net sync):
+   ```bash
+   mkdir -p ~/Library/LaunchAgents ~/Library/Logs
+   sed "s/YOUR_USER/$USER/g" sync/launchd/com.kista.watch.plist > ~/Library/LaunchAgents/com.kista.watch.plist
+   sed "s/YOUR_USER/$USER/g" sync/launchd/com.kista.sync.plist  > ~/Library/LaunchAgents/com.kista.sync.plist
+
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kista.watch.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kista.sync.plist
+   ```
+
+5. **Run the initial sync and check logs**:
+   ```bash
+   ~/.local/lib/kista/kista-sync.sh --dry-run   # optional preview
+   ~/.local/lib/kista/kista-sync.sh             # initial full sync + search index
+   tail -f ~/Library/Logs/kista-watch.log
+   ```
+   *(Tip: if your watched folder is inside `~/Documents`, `~/Desktop`, or `~/Downloads`, macOS may ask once for folder access permissions.)*
 
 ---
 

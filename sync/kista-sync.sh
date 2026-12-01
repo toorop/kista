@@ -73,11 +73,39 @@ log() {
   printf '[kista-sync] %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"
 }
 
-# Prevent overlapping sync executions
-exec 9>"$KISTA_LOCK_FILE"
-if ! flock -n 9; then
-  log "Another sync is already running (lock: $KISTA_LOCK_FILE). Skipping."
-  exit 0
+# Prevent overlapping sync executions (uses flock on Linux, POSIX mkdir lock fallback on macOS)
+LOCK_DIR=""
+TMP_INDEX_DIR=""
+cleanup() {
+  [[ -n "$TMP_INDEX_DIR" ]] && rm -rf "$TMP_INDEX_DIR"
+  [[ -n "$LOCK_DIR" ]] && rm -rf "$LOCK_DIR"
+}
+trap cleanup EXIT
+
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$KISTA_LOCK_FILE"
+  if ! flock -n 9; then
+    log "Another sync is already running (lock: $KISTA_LOCK_FILE). Skipping."
+    exit 0
+  fi
+else
+  LOCK_DIR="${KISTA_LOCK_FILE}.d"
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    # Check if owning PID is still alive to avoid stale lock after a crash
+    if [[ -f "$LOCK_DIR/pid" ]]; then
+      OLD_PID="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+      if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
+        log "Another sync is already running (pid: $OLD_PID). Skipping."
+        exit 0
+      fi
+      rm -rf "$LOCK_DIR"
+      mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+    else
+      log "Another sync is already running (lock: $LOCK_DIR). Skipping."
+      exit 0
+    fi
+  fi
+  printf '%s\n' "$$" > "$LOCK_DIR/pid"
 fi
 
 RCLONE_COMMON_ARGS=()
@@ -127,7 +155,6 @@ if [[ "$KISTA_ENABLE_INDEX" == "1" ]]; then
   fi
 
   TMP_INDEX_DIR="$(mktemp -d /tmp/kista-index.XXXXXX)"
-  trap 'rm -rf "$TMP_INDEX_DIR"' EXIT
 
   log "Building search & wikilinks index..."
   INDEX_ARGS=(
