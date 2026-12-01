@@ -8,6 +8,39 @@ Unlike opaque archive-only backup formats, Kista lets you open your browser (des
 
 ---
 
+## Screenshots
+
+### Markdown & Obsidian Reader (Dark Mode)
+Formatted YAML frontmatter with clickable `#tags`, resolved wikilinks, sibling sidebar, automatic Table of Contents, and Raw/Download toggle.
+
+![Kista Markdown Reader in Dark Mode](docs/screenshots/markdown-reader.png)
+
+### Instant Deep Search (`⌘K`)
+Unified filename, path, full-text, `#tag`, and `ext:` search across 18,000+ files in milliseconds — with highlighted snippets and zero external database.
+
+![Kista Instant Search Modal](docs/screenshots/search.png)
+
+### Native Document Previews (PDF, Images, Code & Media)
+Browse and read large PDF manuals (e.g. 53 MB / 1,817 pages), images, code, audio, and video natively in the browser via HTTP `Range` streaming.
+
+![Kista Inline PDF Preview](docs/screenshots/pdf-preview.png)
+
+### Light Mode & Mobile PWA
+Switch cleanly between Dark and warm Paper Light modes, download any folder as a streaming `.zip`, or install Kista as a standalone mobile PWA with pinned cheat-sheets.
+
+<table>
+  <tr>
+    <td width="72%" valign="top">
+      <img src="docs/screenshots/light-explorer.png" alt="Kista File Explorer in Light Mode" />
+    </td>
+    <td width="28%" valign="top">
+      <img src="docs/screenshots/mobile-pwa.png" alt="Kista Installable Mobile PWA" />
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Table of Contents
 
 1. [Features](#features)

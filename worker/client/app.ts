@@ -710,7 +710,7 @@ async function renderFileView(path: string): Promise<void> {
     return;
   }
 
-  const size = Number(headRes.headers.get("content-length") || "0");
+  const size = Number(headRes.headers.get("x-kista-size") || headRes.headers.get("content-length") || "0");
   const lastMod = headRes.headers.get("last-modified") || "";
   const contentType = headRes.headers.get("content-type") || "";
 

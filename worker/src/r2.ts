@@ -302,6 +302,7 @@ export async function serveRawObject(
   headers.set("Content-Disposition", encodeContentDisposition(disposition, filename));
   headers.set("Cache-Control", "private, max-age=60");
   headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Kista-Size", String(head.size));
   // Prevent stored XSS if someone opens an arbitrary .html or .svg file directly
   if (contentType.startsWith("text/html") || contentType.startsWith("image/svg+xml")) {
     headers.set("Content-Security-Policy", "sandbox");

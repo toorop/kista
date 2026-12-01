@@ -309,9 +309,10 @@ describe("worker HTTP router", () => {
     );
     expect(await resolveRes.json()).toEqual({ resolved: { Welcome: "Notes/Welcome.md" } });
 
-    // Raw HTML has CSP sandbox
+    // Raw HTML has CSP sandbox and X-Kista-Size
     const rawHtml = await worker.fetch(new Request("https://kista.test/raw/Notes/page.html"), env);
     expect(rawHtml.headers.get("Content-Security-Policy")).toBe("sandbox");
+    expect(rawHtml.headers.get("X-Kista-Size")).toBe("25");
 
     // Raw Range streaming
     const rangeRes = await worker.fetch(
