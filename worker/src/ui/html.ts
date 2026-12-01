@@ -43,6 +43,9 @@ export function renderHtml(config: KistaConfig): string {
   <div id="app" class="app-shell">
     <header class="topbar">
       <div class="topbar-left">
+        <button type="button" class="icon-btn" id="btn-toggle-sidebar" title="Toggle sidebar (⌘B)" aria-label="Toggle sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path></svg>
+        </button>
         <a href="/" class="brand" id="brand-link" title="Home">
           <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="6" width="18" height="13" rx="2.5"></rect>
@@ -76,9 +79,15 @@ export function renderHtml(config: KistaConfig): string {
       </div>
     </header>
 
-    <main class="main-area" id="main-area">
-      <div class="loading-state">Loading…</div>
-    </main>
+    <div class="workspace-shell" id="workspace-shell">
+      <div class="sidebar-backdrop hidden" id="sidebar-backdrop"></div>
+      <aside class="global-sidebar" id="global-sidebar" aria-label="Vault navigation">
+        <div class="global-sidebar-inner" id="global-sidebar-inner"></div>
+      </aside>
+      <main class="main-area" id="main-area">
+        <div class="loading-state">Loading…</div>
+      </main>
+    </div>
 
     <nav class="mobile-nav" id="mobile-nav" aria-label="Primary mobile navigation">
       <button type="button" class="mobile-nav-btn" data-nav="browse">
@@ -150,11 +159,25 @@ export function renderHtml(config: KistaConfig): string {
     </div>
   </div>
 
-  <!-- Image Lightbox -->
+  <!-- Image Lightbox & Slideshow -->
   <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="Image preview">
-    <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close">✕</button>
-    <img id="lightbox-img" alt="" />
-    <div class="lightbox-caption" id="lightbox-caption"></div>
+    <div class="lightbox-topbar">
+      <div class="lightbox-title-group">
+        <span class="lightbox-counter" id="lightbox-counter"></span>
+        <span class="lightbox-caption" id="lightbox-caption"></span>
+      </div>
+      <div class="lightbox-actions">
+        <button type="button" class="lb-btn hidden" id="lightbox-slideshow" title="Play / Pause slideshow (Space)">▶ Slideshow</button>
+        <button type="button" class="lb-btn" id="lightbox-fullscreen" title="Fullscreen (F)">⛶ Fullscreen</button>
+        <a class="lb-btn hidden" id="lightbox-download" download title="Download image">↓ Download</a>
+        <button type="button" class="lb-btn lb-btn-close" id="lightbox-close" title="Close (Esc)" aria-label="Close">✕</button>
+      </div>
+    </div>
+    <div class="lightbox-stage" id="lightbox-stage">
+      <button type="button" class="lb-nav lb-prev hidden" id="lightbox-prev" aria-label="Previous image">‹</button>
+      <img id="lightbox-img" alt="" />
+      <button type="button" class="lb-nav lb-next hidden" id="lightbox-next" aria-label="Next image">›</button>
+    </div>
   </div>
 
   <!-- Toast -->

@@ -292,10 +292,16 @@ describe("worker HTTP router", () => {
     const del = await worker.fetch(new Request("https://kista.test/raw/Notes/Welcome.md", { method: "DELETE" }), env);
     expect(del.status).toBe(405);
 
-    // List root hides _kista and _corbeille
+    // List root hides _kista and _corbeille (and supports ?fresh=1 cache bypass)
     const listRoot = await worker.fetch(new Request("https://kista.test/api/list"), env);
     const listJson = (await listRoot.json()) as { entries: Array<{ name: string }> };
     expect(listJson.entries.map((e) => e.name)).toEqual(["Notes"]);
+
+    const listFresh = await worker.fetch(new Request("https://kista.test/api/list?fresh=1"), env);
+    expect(listFresh.status).toBe(200);
+    expect(((await listFresh.json()) as { entries: Array<{ name: string }> }).entries.map((e) => e.name)).toEqual([
+      "Notes",
+    ]);
 
     // Search API
     const searchRes = await worker.fetch(new Request("https://kista.test/api/search?q=kista"), env);

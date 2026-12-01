@@ -157,10 +157,24 @@ export function encodeContentDisposition(disposition: "inline" | "attachment", f
   return `${disposition}; filename="${safeAscii}"; filename*=UTF-8''${encoded}`;
 }
 
+interface CachedDirListing {
+  expiresAt: number;
+  data: { prefix: string; entries: DirectoryEntry[] };
+}
+
+const DIR_CACHE_TTL_MS = 30_000;
+const DIR_CACHE_MAX_ENTRIES = 200;
+const dirListCache = new Map<string, CachedDirListing>();
+
+export function clearDirectoryCache(): void {
+  dirListCache.clear();
+}
+
 export async function listDirectory(
   bucket: R2Bucket,
   rawPrefix: string,
-  config: KistaConfig
+  config: KistaConfig,
+  bypassCache = false
 ): Promise<{ prefix: string; entries: DirectoryEntry[] }> {
   const clean = sanitizeKey(rawPrefix);
   if (clean === null) {
@@ -169,6 +183,15 @@ export async function listDirectory(
   const prefix = clean ? (clean.endsWith("/") ? clean : `${clean}/`) : "";
   if (isMetaPath(prefix, config)) {
     return { prefix, entries: [] };
+  }
+
+  const cacheKey = `${config.trashPrefix}|${prefix}`;
+  const now = Date.now();
+  if (!bypassCache) {
+    const cached = dirListCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
   }
 
   const folders = new Set<string>();
@@ -226,10 +249,17 @@ export async function listDirectory(
 
   files.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
 
-  return {
+  const result = {
     prefix,
     entries: [...folderEntries, ...files],
   };
+
+  if (dirListCache.size >= DIR_CACHE_MAX_ENTRIES) {
+    const oldest = dirListCache.keys().next().value;
+    if (oldest !== undefined) dirListCache.delete(oldest);
+  }
+  dirListCache.set(cacheKey, { expiresAt: Date.now() + DIR_CACHE_TTL_MS, data: result });
+  return result;
 }
 
 export function parseRangeHeader(

@@ -163,8 +163,9 @@ export default {
 
     if (pathname === "/api/list") {
       const prefix = url.searchParams.get("prefix") ?? "";
+      const fresh = url.searchParams.get("fresh") === "1";
       try {
-        const result = await listDirectory(env.BUCKET, prefix, config);
+        const result = await listDirectory(env.BUCKET, prefix, config, fresh);
         return withSecurityHeaders(Response.json(result));
       } catch (err) {
         return withSecurityHeaders(

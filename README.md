@@ -80,7 +80,9 @@ Switch cleanly between Dark and warm Paper Light modes, download any folder as a
   - **EPUB e-books** *(lazy-loaded)*: built-in EPUB 2 & EPUB 3 reader with interactive Table of Contents, chapter navigation (`←` / `→`), embedded images/covers, font size controls (`A−` / `A+`), Dark/Light theme adaptation, and automatic last-chapter memory in `localStorage`.
   - **CSV / TSV**: interactive sortable and filterable table view (auto-detects `,`, `;`, and tabs) with Table/Raw toggle.
   - **ZIP archives**: inline archive contents inspector reading only the ZIP Central Directory via HTTP `Range` (never downloads the full archive just to list its files).
-  - **Images**: clean viewer with dimensions, lightbox zoom, and Previous/Next keyboard navigation (`←` / `→`).
+  - **Images & Gallery mode**: automatic **List / Gallery** toggle on folders containing photos, with lazy-loaded responsive thumbnails and an enhanced **Fullscreen Lightbox & Slideshow** (`←` / `→`, mobile swipe, `Space` play/pause, `F` fullscreen, direct download).
+  - **Persistent collapsible sidebar (`⌘B`)**: always-available root folder navigation (plus current folder sibling files when reading) with instant 0 ms toggle and mobile slide-over drawer.
+  - **Fast folder browsing**: browser stale-while-revalidate cache + 30s Worker directory cache (with manual `↻` live refresh) for instant navigation even on folders with thousands of subfolders.
   - **PDF**: native inline browser rendering.
   - **Code & text**: monospace with line numbers, wrap toggle, and copy button.
   - **Audio & video**: native player backed by HTTP `Range` (`206 Partial Content`) streaming from R2.

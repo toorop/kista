@@ -144,7 +144,10 @@ const state = {
   mdRawMode: false,
   csvRawMode: false,
   codeWrap: false,
+  galleryMode: false,
   sidebarCollapsed: localStorage.getItem(SIDEBAR_KEY) === "1",
+  mobileSidebarOpen: false,
+  rootFolders: [] as DirectoryEntry[],
   // Search modal state
   searchOpen: false,
   searchMode: "all" as "all" | "files" | "text" | "tags",
@@ -157,7 +160,14 @@ const state = {
   cachedTags: null as Array<{ tag: string; count: number }> | null,
 };
 
+// Client-side SWR cache for instant directory re-navigation
+const dirCache = new Map<string, DirectoryEntry[]>();
+
 // --- DOM refs ---
+const workspaceShell = document.getElementById("workspace-shell") as HTMLElement;
+const globalSidebarInner = document.getElementById("global-sidebar-inner") as HTMLElement;
+const sidebarBackdrop = document.getElementById("sidebar-backdrop") as HTMLElement;
+const btnToggleSidebar = document.getElementById("btn-toggle-sidebar") as HTMLButtonElement;
 const mainArea = document.getElementById("main-area") as HTMLElement;
 const breadcrumbsEl = document.getElementById("breadcrumbs") as HTMLElement;
 const brandLink = document.getElementById("brand-link") as HTMLAnchorElement;
@@ -181,8 +191,15 @@ const searchMetaEl = document.getElementById("search-meta") as HTMLElement;
 const searchResultsEl = document.getElementById("search-results") as HTMLElement;
 
 const lightbox = document.getElementById("lightbox") as HTMLElement;
+const lightboxStage = document.getElementById("lightbox-stage") as HTMLElement;
 const lightboxImg = document.getElementById("lightbox-img") as HTMLImageElement;
 const lightboxCaption = document.getElementById("lightbox-caption") as HTMLElement;
+const lightboxCounter = document.getElementById("lightbox-counter") as HTMLElement;
+const lightboxPrev = document.getElementById("lightbox-prev") as HTMLButtonElement;
+const lightboxNext = document.getElementById("lightbox-next") as HTMLButtonElement;
+const lightboxSlideshow = document.getElementById("lightbox-slideshow") as HTMLButtonElement;
+const lightboxFullscreen = document.getElementById("lightbox-fullscreen") as HTMLButtonElement;
+const lightboxDownload = document.getElementById("lightbox-download") as HTMLAnchorElement;
 const lightboxClose = document.getElementById("lightbox-close") as HTMLButtonElement;
 const toastEl = document.getElementById("toast") as HTMLElement;
 
@@ -409,9 +426,167 @@ function renderBreadcrumbs(): void {
   breadcrumbsEl.scrollLeft = breadcrumbsEl.scrollWidth;
 }
 
+// --- Global Persistent Sidebar & SWR Directory Cache ---
+function isMobileViewport(): boolean {
+  return window.innerWidth <= 960;
+}
+
+function applySidebarState(): void {
+  if (isMobileViewport()) {
+    workspaceShell.classList.remove("sidebar-collapsed");
+    workspaceShell.classList.toggle("mobile-sidebar-open", state.mobileSidebarOpen);
+    sidebarBackdrop.classList.toggle("hidden", !state.mobileSidebarOpen);
+    btnToggleSidebar.classList.toggle("active", state.mobileSidebarOpen);
+  } else {
+    state.mobileSidebarOpen = false;
+    workspaceShell.classList.remove("mobile-sidebar-open");
+    sidebarBackdrop.classList.add("hidden");
+    workspaceShell.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
+    btnToggleSidebar.classList.toggle("active", !state.sidebarCollapsed);
+  }
+}
+
+function toggleSidebar(): void {
+  if (isMobileViewport()) {
+    state.mobileSidebarOpen = !state.mobileSidebarOpen;
+  } else {
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    try {
+      localStorage.setItem(SIDEBAR_KEY, state.sidebarCollapsed ? "1" : "0");
+    } catch {}
+  }
+  applySidebarState();
+}
+
+function closeMobileSidebar(): void {
+  if (state.mobileSidebarOpen) {
+    state.mobileSidebarOpen = false;
+    applySidebarState();
+  }
+}
+
+async function fetchDirectoryEntries(prefix: string, fresh = false): Promise<DirectoryEntry[]> {
+  const clean = prefix.replace(/^\/+|\/+$/g, "");
+  const url = `/api/list?prefix=${encodeURIComponent(clean)}${fresh ? "&fresh=1" : ""}`;
+  const data = await apiFetch<{ prefix: string; entries: DirectoryEntry[] }>(url);
+  dirCache.set(clean, data.entries);
+  if (clean === "") {
+    state.rootFolders = data.entries.filter((e) => e.type === "folder");
+    renderGlobalSidebar();
+  }
+  return data.entries;
+}
+
+function entriesSignature(entries: DirectoryEntry[]): string {
+  return entries.map((e) => `${e.type}:${e.path}:${e.size ?? 0}:${e.uploaded ?? ""}`).join("|");
+}
+
+function renderGlobalSidebar(): void {
+  const trashPrefix = state.config?.trashPrefix || "_trash";
+  const inTrash = state.view !== "pins" && isInTrash(state.currentPath);
+  const activeRootSeg =
+    state.view !== "pins" && !inTrash && state.currentPath
+      ? state.currentPath.split("/")[0] || ""
+      : "";
+
+  const currentFolderSiblingsHtml =
+    state.view === "file" && state.siblingEntries.length > 0
+      ? `<div>
+           <div class="gs-section-head">
+             <span>${escapeHtml(state.currentFolder.split("/").pop() || "Current folder")} (${
+          state.siblingEntries.length
+        })</span>
+           </div>
+           <div class="gs-list">
+             ${state.siblingEntries
+               .map(
+                 (s) =>
+                   `<a class="gs-item ${s.path === state.currentPath ? "active" : ""}" href="/?f=${encodeURIComponent(
+                     s.path
+                   )}" data-gs-file="${escapeHtml(s.path)}" title="${escapeHtml(s.name)}">
+                     ${iconForEntry("file", s.category)}
+                     <span>${escapeHtml(s.name)}</span>
+                   </a>`
+               )
+               .join("")}
+           </div>
+         </div>
+         <div class="gs-divider"></div>`
+      : "";
+
+  const rootFoldersHtml =
+    state.rootFolders.length > 0
+      ? state.rootFolders
+          .map(
+            (f) =>
+              `<a class="gs-item ${activeRootSeg === f.path ? "active" : ""}" href="/?p=${encodeURIComponent(
+                f.path
+              )}" data-gs-folder="${escapeHtml(f.path)}" title="${escapeHtml(f.name)}">
+                ${iconForEntry("folder")}
+                <span>${escapeHtml(f.name)}</span>
+              </a>`
+          )
+          .join("")
+      : `<div style="padding:4px 9px;font-size:12px;color:var(--text-dim)">Loading…</div>`;
+
+  globalSidebarInner.innerHTML = `
+    ${currentFolderSiblingsHtml}
+    <div>
+      <div class="gs-section-head"><span>Vault</span></div>
+      <div class="gs-list">
+        <a class="gs-item ${state.view === "browse" && state.currentPath === "" ? "active" : ""}" href="/" data-gs-folder="">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1Z"/></svg>
+          <span>All Files</span>
+        </a>
+        <a class="gs-item ${state.view === "pins" ? "active" : ""}" href="/?v=pins" data-gs-pins="1">
+          ${STAR_SVG}
+          <span>Pinned &amp; Recent</span>
+        </a>
+        <a class="gs-item ${inTrash ? "active" : ""}" href="/?p=${encodeURIComponent(trashPrefix)}" data-gs-folder="${escapeHtml(trashPrefix)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+          <span>Trash</span>
+        </a>
+      </div>
+    </div>
+
+    <div class="gs-divider"></div>
+
+    <div>
+      <div class="gs-section-head"><span>Root Folders</span><span>${state.rootFolders.length || ""}</span></div>
+      <div class="gs-list">${rootFoldersHtml}</div>
+    </div>
+  `;
+
+  globalSidebarInner.querySelectorAll<HTMLAnchorElement>("[data-gs-folder]").forEach((a) => {
+    a.addEventListener("click", (ev) => {
+      if (ev.metaKey || ev.ctrlKey) return;
+      ev.preventDefault();
+      closeMobileSidebar();
+      navigateTo("browse", a.dataset.gsFolder || "");
+    });
+  });
+
+  globalSidebarInner.querySelectorAll<HTMLAnchorElement>("[data-gs-file]").forEach((a) => {
+    a.addEventListener("click", (ev) => {
+      if (ev.metaKey || ev.ctrlKey) return;
+      ev.preventDefault();
+      closeMobileSidebar();
+      navigateTo("file", a.dataset.gsFile || "");
+    });
+  });
+
+  globalSidebarInner.querySelector<HTMLAnchorElement>("[data-gs-pins]")?.addEventListener("click", (ev) => {
+    if (ev.metaKey || ev.ctrlKey) return;
+    ev.preventDefault();
+    closeMobileSidebar();
+    navigateTo("pins");
+  });
+}
+
 // --- Render Dispatcher ---
 async function renderCurrentView(): Promise<void> {
   renderBreadcrumbs();
+  renderGlobalSidebar();
   if (state.view === "pins") {
     await renderPinsView();
   } else if (state.view === "file") {
@@ -421,18 +596,42 @@ async function renderCurrentView(): Promise<void> {
   }
 }
 
-// --- Directory Browse View ---
-async function renderBrowseView(prefix: string): Promise<void> {
-  state.currentFolder = prefix;
+// --- Directory Browse View (with SWR client cache) ---
+async function renderBrowseView(prefix: string, forceFresh = false): Promise<void> {
+  const clean = prefix.replace(/^\/+|\/+$/g, "");
+  state.currentFolder = clean;
   state.localFilter = "";
+  state.galleryMode = false;
+
+  const cached = !forceFresh ? dirCache.get(clean) : undefined;
+  if (cached) {
+    // Instant 0ms paint from SWR cache, then silently revalidate in background
+    state.entries = cached;
+    paintDirectoryView();
+    const prevSig = entriesSignature(cached);
+    fetchDirectoryEntries(clean, false)
+      .then((updated) => {
+        if (
+          state.view === "browse" &&
+          state.currentPath === clean &&
+          entriesSignature(updated) !== prevSig
+        ) {
+          state.entries = updated;
+          paintDirectoryView();
+        }
+      })
+      .catch(() => {});
+    return;
+  }
+
   mainArea.innerHTML = `<div class="loading-state">Loading folder…</div>`;
 
   try {
-    const data = await apiFetch<{ prefix: string; entries: DirectoryEntry[] }>(
-      `/api/list?prefix=${encodeURIComponent(prefix)}`
-    );
-    state.entries = data.entries;
-    paintDirectoryView();
+    state.entries = await fetchDirectoryEntries(clean, forceFresh);
+    if (state.view === "browse" && state.currentPath === clean) {
+      paintDirectoryView();
+      if (forceFresh) showToast("Folder refreshed");
+    }
   } catch (err) {
     mainArea.innerHTML = `<div class="empty-state"><strong>Failed to load folder</strong>${escapeHtml(
       err instanceof Error ? err.message : String(err)
@@ -472,6 +671,11 @@ function paintDirectoryView(): void {
       : prefix.split("/").pop() || prefix;
 
   const entries = getSortedEntries();
+  const folderEntries = entries.filter((e) => e.type === "folder");
+  const imageEntries = entries.filter((e) => e.type === "file" && getCategory(e.path) === "image");
+  const nonImageFiles = entries.filter((e) => e.type === "file" && getCategory(e.path) !== "image");
+  const hasImages = state.entries.some((e) => e.type === "file" && getCategory(e.path) === "image");
+
   const folderCount = state.entries.filter((e) => e.type === "folder").length;
   const fileCount = state.entries.filter((e) => e.type === "file").length;
   const totalBytes = state.entries.reduce((sum, e) => sum + (e.size ?? 0), 0);
@@ -490,12 +694,12 @@ function paintDirectoryView(): void {
        </div>`
     : "";
 
-  const rowsHtml =
-    entries.length === 0
+  const renderRows = (list: DirectoryEntry[]) =>
+    list.length === 0
       ? `<div class="empty-state"><strong>${
           state.localFilter ? "No matching items in this folder" : "This folder is empty"
         }</strong>${trashMode ? "No deleted files archived here yet." : ""}</div>`
-      : entries
+      : list
           .map((e) => {
             const p = isPinned(e.path);
             const href = e.type === "folder" ? `/?p=${encodeURIComponent(e.path)}` : `/?f=${encodeURIComponent(e.path)}`;
@@ -526,6 +730,66 @@ function paintDirectoryView(): void {
             </div>`;
           })
           .join("");
+
+  const contentHtml =
+    state.galleryMode && hasImages
+      ? `
+        ${
+          folderEntries.length > 0
+            ? `<div class="gallery-folders-bar">${folderEntries
+                .map(
+                  (f) =>
+                    `<a class="gallery-folder-chip" href="/?p=${encodeURIComponent(f.path)}" data-g-folder="${escapeHtml(
+                      f.path
+                    )}">${iconForEntry("folder")}<span>${escapeHtml(f.name)}</span></a>`
+                )
+                .join("")}</div>`
+            : ""
+        }
+        ${
+          imageEntries.length > 0
+            ? `<div class="gallery-grid" id="gallery-grid">${imageEntries
+                .map(
+                  (img, idx) =>
+                    `<div class="gallery-card" data-g-idx="${idx}">
+                      <div class="gallery-thumb-wrap">
+                        <img class="gallery-thumb" src="${rawUrl(img.path)}" alt="${escapeHtml(img.name)}" loading="lazy" />
+                      </div>
+                      <div class="gallery-card-foot">
+                        <div class="gallery-card-meta">
+                          <span class="gallery-card-name" title="${escapeHtml(img.name)}">${escapeHtml(img.name)}</span>
+                          <span class="gallery-card-size">${formatBytes(img.size)}</span>
+                        </div>
+                        <a class="row-action-btn" href="${rawUrl(img.path, true)}" title="Download" data-stop="1">${DOWNLOAD_SVG}</a>
+                      </div>
+                    </div>`
+                )
+                .join("")}</div>`
+            : `<div class="empty-state"><strong>No matching images</strong></div>`
+        }
+        ${
+          nonImageFiles.length > 0
+            ? `<div class="file-list">
+                <div class="file-list-head">
+                  <button type="button" class="sort-col" data-sort="name">Other files${sortArrow("name")}</button>
+                  <button type="button" class="sort-col right" data-sort="size">Size${sortArrow("size")}</button>
+                  <button type="button" class="sort-col" data-sort="date">Modified${sortArrow("date")}</button>
+                  <div></div>
+                </div>
+                <div id="file-list-body">${renderRows(nonImageFiles)}</div>
+              </div>`
+            : ""
+        }
+      `
+      : `<div class="file-list">
+          <div class="file-list-head">
+            <button type="button" class="sort-col" data-sort="name">Name${sortArrow("name")}</button>
+            <button type="button" class="sort-col right" data-sort="size">Size${sortArrow("size")}</button>
+            <button type="button" class="sort-col" data-sort="date">Modified${sortArrow("date")}</button>
+            <div></div>
+          </div>
+          <div id="file-list-body">${renderRows(entries)}</div>
+        </div>`;
 
   const stats = state.config?.stats;
   const footerHtml =
@@ -565,6 +829,22 @@ function paintDirectoryView(): void {
             : ""
         }
         ${
+          hasImages
+            ? `<button type="button" class="btn ${state.galleryMode ? "btn-active" : ""}" id="btn-toggle-gallery" title="Toggle Gallery / List view">
+                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+                 <span>${state.galleryMode ? "List" : "Gallery"}</span>
+               </button>`
+            : ""
+        }
+        ${
+          state.galleryMode && imageEntries.length > 1
+            ? `<button type="button" class="btn" id="btn-start-slideshow" title="Start slideshow">▶ <span>Slideshow</span></button>`
+            : ""
+        }
+        <button type="button" class="icon-btn" id="btn-refresh-dir" title="Refresh folder (bypass cache)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+        ${
           prefix
             ? `<button type="button" class="btn ${pinned ? "btn-active" : ""}" id="btn-pin-current-dir">${
                 pinned ? STAR_FILLED_SVG : STAR_SVG
@@ -575,15 +855,7 @@ function paintDirectoryView(): void {
       </div>
     </div>
 
-    <div class="file-list">
-      <div class="file-list-head">
-        <button type="button" class="sort-col" data-sort="name">Name${sortArrow("name")}</button>
-        <button type="button" class="sort-col right" data-sort="size">Size${sortArrow("size")}</button>
-        <button type="button" class="sort-col" data-sort="date">Modified${sortArrow("date")}</button>
-        <div></div>
-      </div>
-      <div id="file-list-body">${rowsHtml}</div>
-    </div>
+    ${contentHtml}
     ${footerHtml}
   `;
 
@@ -592,16 +864,31 @@ function paintDirectoryView(): void {
     navigateTo("browse", getParentFolder(prefix));
   });
 
+  document.getElementById("btn-refresh-dir")?.addEventListener("click", () => {
+    renderBrowseView(prefix, true);
+  });
+
+  document.getElementById("btn-toggle-gallery")?.addEventListener("click", () => {
+    state.galleryMode = !state.galleryMode;
+    paintDirectoryView();
+  });
+
+  document.getElementById("btn-start-slideshow")?.addEventListener("click", () => {
+    const items = imageEntries.map((img) => ({
+      src: rawUrl(img.path),
+      downloadUrl: rawUrl(img.path, true),
+      caption: img.name,
+    }));
+    openLightboxGallery(items, 0, true);
+  });
+
   document.getElementById("dir-local-filter")?.addEventListener("input", (e) => {
     state.localFilter = (e.target as HTMLInputElement).value;
-    const body = document.getElementById("file-list-body");
-    if (body) {
-      paintDirectoryView();
-      const input = document.getElementById("dir-local-filter") as HTMLInputElement | null;
-      if (input) {
-        input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
-      }
+    paintDirectoryView();
+    const input = document.getElementById("dir-local-filter") as HTMLInputElement | null;
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
     }
   });
 
@@ -612,6 +899,27 @@ function paintDirectoryView(): void {
 
   document.getElementById("btn-download-zip")?.addEventListener("click", () => {
     triggerFolderZip(prefix);
+  });
+
+  mainArea.querySelectorAll<HTMLAnchorElement>("[data-g-folder]").forEach((a) => {
+    a.addEventListener("click", (ev) => {
+      if (ev.metaKey || ev.ctrlKey) return;
+      ev.preventDefault();
+      navigateTo("browse", a.dataset.gFolder || "");
+    });
+  });
+
+  mainArea.querySelectorAll<HTMLElement>(".gallery-card").forEach((card) => {
+    card.addEventListener("click", (ev) => {
+      if ((ev.target as HTMLElement).closest("[data-stop]")) return;
+      const idx = Number(card.dataset.gIdx || "0");
+      const items = imageEntries.map((img) => ({
+        src: rawUrl(img.path),
+        downloadUrl: rawUrl(img.path, true),
+        caption: img.name,
+      }));
+      openLightboxGallery(items, idx, false);
+    });
   });
 
   mainArea.querySelectorAll<HTMLButtonElement>(".sort-col").forEach((btn) => {
@@ -696,16 +1004,21 @@ async function renderFileView(path: string): Promise<void> {
 
   mainArea.innerHTML = `<div class="loading-state">Loading file…</div>`;
 
-  // Load sibling entries for the sidebar & prev/next image nav (in parallel with HEAD/content)
-  const siblingsPromise = apiFetch<{ prefix: string; entries: DirectoryEntry[] }>(
-    `/api/list?prefix=${encodeURIComponent(parentDir)}`
-  )
-    .then((d) => {
-      state.siblingEntries = d.entries.filter((e) => e.type === "file");
-    })
-    .catch(() => {
-      state.siblingEntries = [];
-    });
+  // Load sibling entries from SWR cache or API for persistent sidebar & prev/next image nav
+  const cachedSiblings = dirCache.get(parentDir);
+  const siblingsPromise = cachedSiblings
+    ? Promise.resolve(cachedSiblings).then((entries) => {
+        state.siblingEntries = entries.filter((e) => e.type === "file");
+        renderGlobalSidebar();
+      })
+    : fetchDirectoryEntries(parentDir)
+        .then((entries) => {
+          state.siblingEntries = entries.filter((e) => e.type === "file");
+          renderGlobalSidebar();
+        })
+        .catch(() => {
+          state.siblingEntries = [];
+        });
 
   const headRes = await fetch(rawUrl(path), { method: "HEAD" });
   await siblingsPromise;
@@ -721,17 +1034,6 @@ async function renderFileView(path: string): Promise<void> {
 
   const name = path.split("/").pop() || path;
   const pinned = isPinned(path);
-
-  const sidebarItemsHtml = state.siblingEntries
-    .map(
-      (s) => `<a class="sibling-item ${s.path === path ? "active" : ""}" href="/?f=${encodeURIComponent(
-        s.path
-      )}" data-sib-path="${escapeHtml(s.path)}" title="${escapeHtml(s.name)}">
-        ${iconForEntry("file", s.category)}
-        <span>${escapeHtml(s.name)}</span>
-      </a>`
-    )
-    .join("");
 
   const extraButtons: string[] = [];
   if (cat === "md") {
@@ -761,28 +1063,13 @@ async function renderFileView(path: string): Promise<void> {
   }
 
   mainArea.innerHTML = `
-    <div class="viewer-layout ${state.sidebarCollapsed ? "sidebar-collapsed" : ""}" id="viewer-layout">
-      <aside class="viewer-sidebar ${state.sidebarCollapsed ? "hidden" : ""}" id="viewer-sidebar">
-        <div class="viewer-sidebar-head">
-          <span>${escapeHtml(parentDir.split("/").pop() || "Files")} (${state.siblingEntries.length})</span>
-          <button type="button" class="icon-btn" id="btn-collapse-sidebar" title="Hide sidebar" style="width:24px;height:24px">✕</button>
-        </div>
-        <div class="viewer-sidebar-list">${sidebarItemsHtml}</div>
-      </aside>
-
+    <div class="viewer-layout" id="viewer-layout">
       <section class="viewer-main">
         <div class="viewer-toolbar">
           <div class="viewer-toolbar-left">
             <button type="button" class="icon-btn" id="btn-back-folder" title="Back to folder">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m15 18-6-6 6-6"/></svg>
             </button>
-            ${
-              state.sidebarCollapsed
-                ? `<button type="button" class="icon-btn desktop-only" id="btn-show-sidebar" title="Show folder sidebar">
-                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
-                   </button>`
-                : ""
-            }
             <span class="viewer-filename" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
             <span class="viewer-filemeta">${formatBytes(size)}${lastMod ? ` · ${formatDate(lastMod)}` : ""}</span>
           </div>
@@ -805,18 +1092,6 @@ async function renderFileView(path: string): Promise<void> {
   // Bind common viewer toolbar controls
   document.getElementById("btn-back-folder")?.addEventListener("click", () => {
     navigateTo("browse", parentDir);
-  });
-
-  document.getElementById("btn-collapse-sidebar")?.addEventListener("click", () => {
-    state.sidebarCollapsed = true;
-    localStorage.setItem(SIDEBAR_KEY, "1");
-    renderFileView(path);
-  });
-
-  document.getElementById("btn-show-sidebar")?.addEventListener("click", () => {
-    state.sidebarCollapsed = false;
-    localStorage.setItem(SIDEBAR_KEY, "0");
-    renderFileView(path);
   });
 
   document.getElementById("btn-pin-file")?.addEventListener("click", () => {
@@ -845,14 +1120,6 @@ async function renderFileView(path: string): Promise<void> {
   document.getElementById("btn-toggle-csv-raw")?.addEventListener("click", () => {
     state.csvRawMode = !state.csvRawMode;
     renderFileView(path);
-  });
-
-  mainArea.querySelectorAll<HTMLAnchorElement>("[data-sib-path]").forEach((a) => {
-    a.addEventListener("click", (ev) => {
-      if (ev.metaKey || ev.ctrlKey) return;
-      ev.preventDefault();
-      navigateTo("file", a.dataset.sibPath || "");
-    });
   });
 
   const bodyEl = document.getElementById("viewer-body") as HTMLElement;
@@ -1208,7 +1475,18 @@ function renderImageBody(container: HTMLElement, path: string): void {
       dimsEl.textContent = `${pos}${img.naturalWidth} × ${img.naturalHeight}`;
     }
   });
-  img.addEventListener("click", () => openLightbox(img.src, path.split("/").pop() || ""));
+  img.addEventListener("click", () => {
+    const items = siblingImages.map((s) => ({
+      src: rawUrl(s.path),
+      downloadUrl: rawUrl(s.path, true),
+      caption: s.name,
+    }));
+    if (items.length > 0 && idx >= 0) {
+      openLightboxGallery(items, idx, false);
+    } else {
+      openLightbox(img.src, path.split("/").pop() || "");
+    }
+  });
 
   document.getElementById("btn-img-prev")?.addEventListener("click", () => {
     if (prev) navigateTo("file", prev.path);
@@ -1865,14 +2143,101 @@ function paintSearchResults(): void {
   });
 }
 
-// --- Lightbox ---
-function openLightbox(src: string, caption: string): void {
-  lightboxImg.src = src;
-  lightboxCaption.textContent = caption;
+// --- Lightbox & Slideshow ---
+interface LightboxItem {
+  src: string;
+  caption: string;
+  downloadUrl?: string;
+}
+
+const lbState = {
+  items: [] as LightboxItem[],
+  index: 0,
+  playing: false,
+  timer: undefined as number | undefined,
+  touchStartX: 0,
+};
+
+function renderLightboxSlide(): void {
+  const item = lbState.items[lbState.index];
+  if (!item) return;
+  lightboxImg.src = item.src;
+  lightboxImg.alt = item.caption;
+  lightboxCaption.textContent = item.caption;
+
+  const multi = lbState.items.length > 1;
+  lightboxCounter.textContent = multi ? `${lbState.index + 1} / ${lbState.items.length}` : "";
+  lightboxPrev.classList.toggle("hidden", !multi);
+  lightboxNext.classList.toggle("hidden", !multi);
+  lightboxSlideshow.classList.toggle("hidden", !multi);
+  lightboxSlideshow.classList.toggle("active", lbState.playing);
+  lightboxSlideshow.textContent = lbState.playing ? "⏸ Pause" : "▶ Slideshow";
+
+  if (item.downloadUrl) {
+    lightboxDownload.href = item.downloadUrl;
+    lightboxDownload.classList.remove("hidden");
+  } else {
+    lightboxDownload.classList.add("hidden");
+  }
+}
+
+function stopSlideshow(): void {
+  lbState.playing = false;
+  clearInterval(lbState.timer);
+  lbState.timer = undefined;
+  lightboxSlideshow.classList.remove("active");
+  lightboxSlideshow.textContent = "▶ Slideshow";
+}
+
+function startSlideshow(): void {
+  if (lbState.items.length <= 1) return;
+  stopSlideshow();
+  lbState.playing = true;
+  lightboxSlideshow.classList.add("active");
+  lightboxSlideshow.textContent = "⏸ Pause";
+  lbState.timer = window.setInterval(() => {
+    stepLightbox(1);
+  }, 4000);
+}
+
+function toggleSlideshow(): void {
+  if (lbState.playing) stopSlideshow();
+  else startSlideshow();
+}
+
+function stepLightbox(delta: number): void {
+  if (lbState.items.length <= 1) return;
+  lbState.index = (lbState.index + delta + lbState.items.length) % lbState.items.length;
+  renderLightboxSlide();
+}
+
+function toggleLightboxFullscreen(): void {
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  } else {
+    lightbox.requestFullscreen?.().catch(() => {});
+  }
+}
+
+function openLightboxGallery(items: LightboxItem[], startIndex = 0, autoPlay = false): void {
+  if (items.length === 0) return;
+  stopSlideshow();
+  lbState.items = items;
+  lbState.index = Math.max(0, Math.min(items.length - 1, startIndex));
   lightbox.classList.remove("hidden");
+  renderLightboxSlide();
+  if (autoPlay) startSlideshow();
+}
+
+function openLightbox(src: string, caption: string): void {
+  openLightboxGallery([{ src, caption }], 0, false);
 }
 
 function closeLightbox(): void {
+  stopSlideshow();
+  if (document.fullscreenElement === lightbox) {
+    document.exitFullscreen().catch(() => {});
+  }
   lightbox.classList.add("hidden");
   lightboxImg.src = "";
 }
@@ -1890,6 +2255,10 @@ function toggleTheme(): void {
 }
 
 // --- Global Event Wiring ---
+btnToggleSidebar.addEventListener("click", toggleSidebar);
+sidebarBackdrop.addEventListener("click", closeMobileSidebar);
+window.addEventListener("resize", applySidebarState);
+
 brandLink.addEventListener("click", (ev) => {
   if (ev.metaKey || ev.ctrlKey) return;
   ev.preventDefault();
@@ -1966,9 +2335,31 @@ searchRegexCheck.addEventListener("change", () => {
 });
 
 lightboxClose.addEventListener("click", closeLightbox);
-lightbox.addEventListener("click", (ev) => {
-  if (ev.target === lightbox) closeLightbox();
+lightboxPrev.addEventListener("click", () => stepLightbox(-1));
+lightboxNext.addEventListener("click", () => stepLightbox(1));
+lightboxSlideshow.addEventListener("click", toggleSlideshow);
+lightboxFullscreen.addEventListener("click", toggleLightboxFullscreen);
+lightboxStage.addEventListener("click", (ev) => {
+  if (ev.target === lightboxStage) closeLightbox();
 });
+lightboxStage.addEventListener(
+  "touchstart",
+  (ev) => {
+    lbState.touchStartX = ev.touches[0]?.clientX ?? 0;
+  },
+  { passive: true }
+);
+lightboxStage.addEventListener(
+  "touchend",
+  (ev) => {
+    const endX = ev.changedTouches[0]?.clientX ?? 0;
+    const dx = endX - lbState.touchStartX;
+    if (Math.abs(dx) > 48) {
+      stepLightbox(dx < 0 ? 1 : -1);
+    }
+  },
+  { passive: true }
+);
 
 document.addEventListener("keydown", (ev) => {
   if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
@@ -1978,13 +2369,47 @@ document.addEventListener("keydown", (ev) => {
     return;
   }
 
-  if (ev.key === "Escape") {
-    if (!lightbox.classList.contains("hidden")) {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "b") {
+    ev.preventDefault();
+    toggleSidebar();
+    return;
+  }
+
+  const lightboxVisible = !lightbox.classList.contains("hidden");
+  if (lightboxVisible) {
+    if (ev.key === "Escape") {
       closeLightbox();
       return;
     }
+    if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      stepLightbox(-1);
+      return;
+    }
+    if (ev.key === "ArrowRight") {
+      ev.preventDefault();
+      stepLightbox(1);
+      return;
+    }
+    if (ev.key === " ") {
+      ev.preventDefault();
+      toggleSlideshow();
+      return;
+    }
+    if (ev.key.toLowerCase() === "f") {
+      ev.preventDefault();
+      toggleLightboxFullscreen();
+      return;
+    }
+  }
+
+  if (ev.key === "Escape") {
     if (state.searchOpen) {
       closeSearchModal();
+      return;
+    }
+    if (state.mobileSidebarOpen) {
+      closeMobileSidebar();
       return;
     }
   }
@@ -2038,6 +2463,8 @@ async function boot(): Promise<void> {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
 
+  applySidebarState();
+
   try {
     state.config = await apiFetch<ConfigData>("/api/config");
     document.title = state.config.siteTitle;
@@ -2052,6 +2479,9 @@ async function boot(): Promise<void> {
       indexGeneratedAt: null,
     };
   }
+
+  // Preload root folders in background for instant persistent sidebar navigation
+  fetchDirectoryEntries("").catch(() => {});
 
   readRouteFromUrl();
 }
