@@ -55,7 +55,7 @@ Switch cleanly between Dark and warm Paper Light modes, download any folder as a
 5. [Search Query Syntax](#search-query-syntax)
 6. [PWA & Mobile Usage](#pwa--mobile-usage)
 7. [Configuration Reference](#configuration-reference)
-8. [Cost Estimation](#cost-estimation)
+8. [Scaling Limits & Cost Estimation](#scaling-limits--cost-estimation)
 9. [Disaster Recovery & Restoring Files](#disaster-recovery--restoring-files)
 10. [Troubleshooting](#troubleshooting)
 11. [Development & Testing](#development--testing)
@@ -443,13 +443,36 @@ Kista is designed to work as an installable Progressive Web App:
 
 ---
 
-## Cost Estimation
+## Scaling Limits & Cost Estimation
 
-Cloudflare R2 has **zero egress fees**. For a typical personal folder (e.g. **12–20 GB**, **~20,000 files**):
-- **R2 Storage**: 10 GB free/month, then `$0.015 / GB / month` → **~$0.03–$0.15 / month**.
-- **R2 Operations**: 1M Class A & 10M Class B free/month. With `--fast-list`, listing 20,000 files takes ~20 Class A requests — comfortably inside the free tier.
-- **Cloudflare Workers**: Free tier (100k req/day) or Workers Paid (`$5/month`, higher CPU limit for large streaming ZIPs).
-- **Cloudflare Access (Zero Trust)**: Free up to 50 users.
+### Search Index & Worker Limits
+
+Kista stores its search and wikilinks index as two gzipped JSON files in R2 (`_kista/meta.json.gz` and `_kista/fulltext.json.gz`) and caches them in Worker isolate memory (**128 MB RAM limit**). This avoids maintaining a separate full-text database while keeping warm search latency under 5 ms.
+
+| Dimension | Comfortable Range | Practical Upper Limit | Notes |
+|---|---|---|---|
+| **Total folder size (GB/TB)** | **Unlimited** | Unlimited | Binary files (photos, PDFs, videos, ebooks) are never read by the indexer — only their path, size, and mtime are stored. |
+| **Total file count** (`meta.json.gz`) | Up to **100,000 – 150,000 files** | ~250,000 files | ~20,000 files ≈ 750 KB gzipped (~3 MB in Worker RAM). |
+| **Full-text indexed files** (`fulltext.json.gz`) | Up to **~3,000 – 5,000 notes** (~20 MB raw text) | ~35–40 MB raw text | ~450 Markdown/text files (~4 MB raw) ≈ 1.5 MB gzipped (~10 MB in Worker RAM). Tune `KISTA_INDEX_MAX_FILE_BYTES` (default 256 KB) and `KISTA_INDEX_EXTENSIONS` to avoid indexing huge logs or minified bundles. |
+| **Streaming folder `.zip`** | Up to **512 MB / 2,000 files** (configurable) | Configurable via `MAX_ZIP_BYTES` / `MAX_ZIP_FILES` | Uses constant ~64 KB RAM via pure streaming Store ZIP + IEEE CRC-32. Large ZIPs require Workers Paid CPU limits. |
+
+> **Free vs Paid Workers CPU note**: Cloudflare Workers Free limits each request to **10 ms of CPU time**. Browsing and file previews run easily on Free, but cold-start decompression of a multi-megabyte search index or CRC-32 streaming of large `.zip` folders can exceed 10 ms — **Workers Paid ($5/month)** is recommended for full-text search and large folder ZIP downloads.
+
+---
+
+### Cost Estimation
+
+Cloudflare Workers does **not** charge for RAM usage (each isolate gets up to 128 MB included; billing is strictly based on requests and active CPU milliseconds, excluding R2 I/O wait time), and Cloudflare R2 has **$0 egress fees**.
+
+| Service | Free Tier (Monthly) | Paid Pricing | Typical Kista Personal Usage |
+|---|---|---|---|
+| **Cloudflare R2 — Storage** | 10 GB-month | `$0.015 / GB-month` | **10 GB**: `$0.00` · **20 GB**: `~$0.15/mo` · **100 GB**: `~$1.35/mo` |
+| **Cloudflare R2 — Class A ops** *(writes, LIST)* | 1 million | `$4.50 / million` | **`$0.00`** (`--fast-list` uses ~1 LIST per 1,000 objects) |
+| **Cloudflare R2 — Class B ops** *(GET, HEAD)* | 10 million | `$0.36 / million` | **`$0.00`** for most vaults *(note: incremental `rclone sync` sends 1 `HEAD`/object; for >20k files with frequent edits, keep `KISTA_DEBOUNCE_SECONDS` at 45–120s to stay well under 10M/mo)* |
+| **Cloudflare Workers** | 100k req/day (10 ms CPU cap) | `$5/mo` base *(includes 10M req + 30M CPU-ms across your whole account; no RAM billing)* | **`$0/mo`** on Free, or **`$0/mo` incremental** if you already have the `$5/mo` Workers Paid plan |
+| **Cloudflare Access (Zero Trust)** | Up to 50 users | — | **`$0.00/mo`** |
+
+**Bottom line**: For a typical **15–20 GB / 20,000-file** personal vault, total recurring cost is **`~$0.15/month`** on R2 (plus the `$5/month` Workers Paid account plan if you don't already have it).
 
 ---
 
