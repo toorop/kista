@@ -1,11 +1,13 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
+import { buildQrSvg, buildShareCardPng } from "./qr.js";
 
 interface ConfigData {
   siteTitle: string;
   trashPrefix: string;
   maxZipBytes: number;
   maxZipFiles: number;
+  enableShares?: boolean;
   userEmail: string | null;
   stats: {
     totalFiles: number;
@@ -15,6 +17,40 @@ interface ConfigData {
   } | null;
   indexGeneratedAt: string | null;
 }
+
+interface ShareSummary {
+  token: string;
+  path: string;
+  name: string;
+  type: "file" | "folder";
+  mode: "view" | "download";
+  label?: string;
+  createdAt: string;
+  createdBy?: string | null;
+  expiresAt: string | null;
+  maxAccesses: number | null;
+  accessCount: number;
+  lastAccessedAt: string | null;
+  status: "active" | "expired" | "exhausted";
+}
+
+interface ShareGuestContext {
+  token: string;
+  grant: string;
+  name: string;
+  type: "file" | "folder";
+  mode: "view" | "download";
+  label?: string;
+  expiresAt: string | null;
+  maxAccesses: number | null;
+  accessCount: number;
+  fileSize?: number;
+  fileUploaded?: string;
+  fileContentType?: string;
+}
+
+const GUEST_SHARE: ShareGuestContext | null =
+  (window as unknown as { __KISTA_SHARE__?: ShareGuestContext }).__KISTA_SHARE__ ?? null;
 
 interface DirectoryEntry {
   name: string;
@@ -133,7 +169,7 @@ function recordRecent(path: string, category: string): void {
 // --- State ---
 const state = {
   config: null as ConfigData | null,
-  view: "browse" as "browse" | "file" | "pins",
+  view: "browse" as "browse" | "file" | "pins" | "shares",
   currentPath: "",
   currentFolder: "",
   entries: [] as DirectoryEntry[],
@@ -143,13 +179,15 @@ const state = {
   localFilter: "",
   mdRawMode: false,
   csvRawMode: false,
+  pdfMode: "auto" as "auto" | "reader" | "native",
   codeWrap: false,
   galleryMode: false,
-  sidebarCollapsed: localStorage.getItem(SIDEBAR_KEY) === "1",
+  sidebarCollapsed: GUEST_SHARE ? true : localStorage.getItem(SIDEBAR_KEY) === "1",
   mobileSidebarOpen: false,
   rootFolders: [] as DirectoryEntry[],
   // Search modal state
   searchOpen: false,
+  shareModalOpen: false,
   searchMode: "all" as "all" | "files" | "text" | "tags",
   searchType: "all",
   searchInFolder: false,
@@ -167,28 +205,32 @@ const dirCache = new Map<string, DirectoryEntry[]>();
 const workspaceShell = document.getElementById("workspace-shell") as HTMLElement;
 const globalSidebarInner = document.getElementById("global-sidebar-inner") as HTMLElement;
 const sidebarBackdrop = document.getElementById("sidebar-backdrop") as HTMLElement;
-const btnToggleSidebar = document.getElementById("btn-toggle-sidebar") as HTMLButtonElement;
+const btnToggleSidebar = document.getElementById("btn-toggle-sidebar") as HTMLButtonElement | null;
 const mainArea = document.getElementById("main-area") as HTMLElement;
 const breadcrumbsEl = document.getElementById("breadcrumbs") as HTMLElement;
-const brandLink = document.getElementById("brand-link") as HTMLAnchorElement;
-const btnOpenSearch = document.getElementById("btn-open-search") as HTMLButtonElement;
-const btnPins = document.getElementById("btn-pins") as HTMLButtonElement;
-const btnTrash = document.getElementById("btn-trash") as HTMLButtonElement;
+const brandLink = document.getElementById("brand-link") as HTMLElement;
+const btnOpenSearch = document.getElementById("btn-open-search") as HTMLButtonElement | null;
+const btnPins = document.getElementById("btn-pins") as HTMLButtonElement | null;
+const btnShares = document.getElementById("btn-shares") as HTMLButtonElement | null;
+const btnTrash = document.getElementById("btn-trash") as HTMLButtonElement | null;
 const btnTheme = document.getElementById("btn-theme") as HTMLButtonElement;
-const mobileNav = document.getElementById("mobile-nav") as HTMLElement;
+const mobileNav = document.getElementById("mobile-nav") as HTMLElement | null;
 
-const searchModal = document.getElementById("search-modal") as HTMLElement;
-const searchInput = document.getElementById("search-input") as HTMLInputElement;
-const btnCloseSearch = document.getElementById("btn-close-search") as HTMLButtonElement;
-const searchModeGroup = document.getElementById("search-mode-group") as HTMLElement;
-const searchTypeSelect = document.getElementById("search-type-select") as HTMLSelectElement;
-const searchScopeWrap = document.getElementById("search-scope-wrap") as HTMLElement;
-const searchScopeCheck = document.getElementById("search-scope-check") as HTMLInputElement;
-const searchScopeLabel = document.getElementById("search-scope-label") as HTMLElement;
-const searchTrashCheck = document.getElementById("search-trash-check") as HTMLInputElement;
-const searchRegexCheck = document.getElementById("search-regex-check") as HTMLInputElement;
-const searchMetaEl = document.getElementById("search-meta") as HTMLElement;
-const searchResultsEl = document.getElementById("search-results") as HTMLElement;
+const searchModal = document.getElementById("search-modal") as HTMLElement | null;
+const searchInput = document.getElementById("search-input") as HTMLInputElement | null;
+const btnCloseSearch = document.getElementById("btn-close-search") as HTMLButtonElement | null;
+const searchModeGroup = document.getElementById("search-mode-group") as HTMLElement | null;
+const searchTypeSelect = document.getElementById("search-type-select") as HTMLSelectElement | null;
+const searchScopeWrap = document.getElementById("search-scope-wrap") as HTMLElement | null;
+const searchScopeCheck = document.getElementById("search-scope-check") as HTMLInputElement | null;
+const searchScopeLabel = document.getElementById("search-scope-label") as HTMLElement | null;
+const searchTrashCheck = document.getElementById("search-trash-check") as HTMLInputElement | null;
+const searchRegexCheck = document.getElementById("search-regex-check") as HTMLInputElement | null;
+const searchMetaEl = document.getElementById("search-meta") as HTMLElement | null;
+const searchResultsEl = document.getElementById("search-results") as HTMLElement | null;
+
+const shareModal = document.getElementById("share-modal") as HTMLElement | null;
+const shareDialog = document.getElementById("share-dialog") as HTMLElement | null;
 
 const lightbox = document.getElementById("lightbox") as HTMLElement;
 const lightboxStage = document.getElementById("lightbox-stage") as HTMLElement;
@@ -214,7 +256,7 @@ function showToast(msg: string, ms = 2400): void {
 // --- API helper with Cloudflare Access session expiry detection ---
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, redirect: "manual" });
-  if (res.type === "opaqueredirect" || res.status === 401 || res.status === 302) {
+  if (!GUEST_SHARE && (res.type === "opaqueredirect" || res.status === 401 || res.status === 302)) {
     showToast("Session expired — redirecting to sign in…", 4000);
     window.location.reload();
     throw new Error("Session expired");
@@ -228,8 +270,10 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(`HTTP ${res.status}`);
   }
   if (!ct.includes("application/json")) {
-    // Cloudflare Access login HTML intercepted an API call
-    window.location.reload();
+    if (!GUEST_SHARE) {
+      // Cloudflare Access login HTML intercepted an API call
+      window.location.reload();
+    }
     throw new Error("Authentication required");
   }
   return (await res.json()) as T;
@@ -252,8 +296,58 @@ function encodePathSegments(path: string): string {
     .join("/");
 }
 
+function getAssetBase(): string {
+  return document.documentElement.getAttribute("data-asset-base") || "/assets";
+}
+
 function rawUrl(path: string, download = false): string {
+  if (GUEST_SHARE) {
+    const g = encodeURIComponent(GUEST_SHARE.grant);
+    const dl = download ? "&download=1" : "";
+    if (GUEST_SHARE.type === "file") {
+      return `/s/${GUEST_SHARE.token}/raw/${encodeURIComponent(GUEST_SHARE.name)}?g=${g}${dl}`;
+    }
+    return `/s/${GUEST_SHARE.token}/raw/${encodePathSegments(path)}?g=${g}${dl}`;
+  }
   return `/raw/${encodePathSegments(path)}${download ? "?download=1" : ""}`;
+}
+
+function listApiUrl(prefix: string, fresh = false): string {
+  const clean = prefix.replace(/^\/+|\/+$/g, "");
+  if (GUEST_SHARE) {
+    return `/s/${GUEST_SHARE.token}/api/list?prefix=${encodeURIComponent(clean)}&g=${encodeURIComponent(
+      GUEST_SHARE.grant
+    )}${fresh ? "&fresh=1" : ""}`;
+  }
+  return `/api/list?prefix=${encodeURIComponent(clean)}${fresh ? "&fresh=1" : ""}`;
+}
+
+function zipApiUrl(prefix: string): string {
+  const clean = prefix.replace(/^\/+|\/+$/g, "");
+  if (GUEST_SHARE) {
+    return `/s/${GUEST_SHARE.token}/api/zip?prefix=${encodeURIComponent(clean)}&g=${encodeURIComponent(
+      GUEST_SHARE.grant
+    )}`;
+  }
+  return `/api/zip?prefix=${encodeURIComponent(clean)}`;
+}
+
+function pageUrl(view: "browse" | "file" | "pins" | "shares", path = ""): string {
+  const clean = path.replace(/^\/+|\/+$/g, "");
+  const params = new URLSearchParams();
+  if (GUEST_SHARE) {
+    if (GUEST_SHARE.type === "folder") {
+      if (view === "file" && clean) params.set("f", clean);
+      else if (clean) params.set("p", clean);
+    }
+    const base = `/s/${GUEST_SHARE.token}`;
+    return params.toString() ? `${base}?${params.toString()}` : base;
+  }
+  if (view === "pins") params.set("v", "pins");
+  else if (view === "shares") params.set("v", "shares");
+  else if (view === "file" && clean) params.set("f", clean);
+  else if (clean) params.set("p", clean);
+  return params.toString() ? `/?${params.toString()}` : "/";
 }
 
 function formatBytes(bytes?: number): string {
@@ -338,24 +432,26 @@ function iconForEntry(type: "folder" | "file", category?: string): string {
 const STAR_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9Z"/></svg>`;
 const STAR_FILLED_SVG = `<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9Z"/></svg>`;
 const DOWNLOAD_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>`;
+const SHARE_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`;
 
 // --- Navigation / URL Sync ---
-function navigateTo(view: "browse" | "file" | "pins", path = "", push = true): void {
+function navigateTo(view: "browse" | "file" | "pins" | "shares", path = "", push = true): void {
+  if (GUEST_SHARE) {
+    if (GUEST_SHARE.type === "file") {
+      view = "file";
+      path = GUEST_SHARE.name;
+    } else if (view === "pins" || view === "shares") {
+      view = "browse";
+      path = "";
+    }
+  }
+
   state.view = view;
   state.currentPath = path.replace(/^\/+|\/+$/g, "");
   state.mdRawMode = false;
   state.csvRawMode = false;
 
-  const params = new URLSearchParams();
-  if (view === "pins") {
-    params.set("v", "pins");
-  } else if (view === "file" && state.currentPath) {
-    params.set("f", state.currentPath);
-  } else if (state.currentPath) {
-    params.set("p", state.currentPath);
-  }
-
-  const nextUrl = params.toString() ? `/?${params.toString()}` : "/";
+  const nextUrl = pageUrl(view, state.currentPath);
   if (push) {
     history.pushState({ view, path: state.currentPath }, "", nextUrl);
   }
@@ -364,12 +460,27 @@ function navigateTo(view: "browse" | "file" | "pins", path = "", push = true): v
 }
 
 function readRouteFromUrl(): void {
+  if (GUEST_SHARE) {
+    if (GUEST_SHARE.type === "file") {
+      navigateTo("file", GUEST_SHARE.name, false);
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const f = params.get("f");
+    const p = params.get("p");
+    if (f) navigateTo("file", f, false);
+    else navigateTo("browse", p || "", false);
+    return;
+  }
+
   const params = new URLSearchParams(window.location.search);
   const f = params.get("f");
   const p = params.get("p");
   const v = params.get("v");
   if (v === "pins") {
     navigateTo("pins", "", false);
+  } else if (v === "shares" && state.config?.enableShares !== false) {
+    navigateTo("shares", "", false);
   } else if (f) {
     navigateTo("file", f, false);
   } else {
@@ -378,24 +489,78 @@ function readRouteFromUrl(): void {
 }
 
 function updateNavActiveStates(): void {
-  const trashActive = state.view !== "pins" && isInTrash(state.currentPath);
-  btnPins.classList.toggle("active", state.view === "pins");
-  btnTrash.classList.toggle("active", trashActive);
+  if (GUEST_SHARE) return;
+  const trashActive = state.view !== "pins" && state.view !== "shares" && isInTrash(state.currentPath);
+  btnPins?.classList.toggle("active", state.view === "pins");
+  btnShares?.classList.toggle("active", state.view === "shares");
+  btnTrash?.classList.toggle("active", trashActive);
 
-  mobileNav.querySelectorAll<HTMLButtonElement>(".mobile-nav-btn").forEach((btn) => {
+  mobileNav?.querySelectorAll<HTMLButtonElement>(".mobile-nav-btn").forEach((btn) => {
     const target = btn.dataset.nav;
     const isActive =
       (target === "pins" && state.view === "pins") ||
+      (target === "shares" && state.view === "shares") ||
       (target === "trash" && trashActive) ||
-      (target === "browse" && state.view !== "pins" && !trashActive && !state.searchOpen) ||
+      (target === "browse" &&
+        state.view !== "pins" &&
+        state.view !== "shares" &&
+        !trashActive &&
+        !state.searchOpen) ||
       (target === "search" && state.searchOpen);
     btn.classList.toggle("active", isActive);
   });
 }
 
 function renderBreadcrumbs(): void {
+  if (GUEST_SHARE) {
+    const rootTitle = GUEST_SHARE.label || GUEST_SHARE.name;
+    if (GUEST_SHARE.type === "file") {
+      breadcrumbsEl.innerHTML = `<span class="crumb-sep">/</span><span class="crumb-current" title="${escapeHtml(
+        rootTitle
+      )}">${escapeHtml(rootTitle)}</span>`;
+      return;
+    }
+    const path = state.currentPath;
+    if (!path) {
+      breadcrumbsEl.innerHTML = `<span class="crumb-sep">/</span><span class="crumb-current" title="${escapeHtml(
+        rootTitle
+      )}">${escapeHtml(rootTitle)}</span>`;
+      return;
+    }
+    const html: string[] = [
+      `<span class="crumb-sep">/</span>`,
+      `<a href="${pageUrl("browse", "")}" class="crumb-link" data-crumb="" title="${escapeHtml(rootTitle)}">${escapeHtml(
+        rootTitle
+      )}</a>`,
+    ];
+    const parts = path.split("/");
+    let acc = "";
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!;
+      acc = acc ? `${acc}/${part}` : part;
+      html.push(`<span class="crumb-sep">/</span>`);
+      const isLast = i === parts.length - 1;
+      if (isLast) {
+        html.push(`<span class="crumb-current" title="${escapeHtml(acc)}">${escapeHtml(part)}</span>`);
+      } else {
+        html.push(
+          `<a href="${pageUrl("browse", acc)}" class="crumb-link" data-crumb="${escapeHtml(acc)}" title="${escapeHtml(
+            acc
+          )}">${escapeHtml(part)}</a>`
+        );
+      }
+    }
+    breadcrumbsEl.innerHTML = html.join("");
+    breadcrumbsEl.scrollLeft = breadcrumbsEl.scrollWidth;
+    return;
+  }
+
   if (state.view === "pins") {
     breadcrumbsEl.innerHTML = `<span class="crumb-sep">/</span><span class="crumb-current">Pinned &amp; Recent</span>`;
+    return;
+  }
+  if (state.view === "shares") {
+    breadcrumbsEl.innerHTML = `<span class="crumb-sep">/</span><span class="crumb-current">Shared Links</span>`;
     return;
   }
 
@@ -432,21 +597,28 @@ function isMobileViewport(): boolean {
 }
 
 function applySidebarState(): void {
+  if (GUEST_SHARE) {
+    workspaceShell.classList.add("sidebar-collapsed");
+    workspaceShell.classList.remove("mobile-sidebar-open");
+    sidebarBackdrop.classList.add("hidden");
+    return;
+  }
   if (isMobileViewport()) {
     workspaceShell.classList.remove("sidebar-collapsed");
     workspaceShell.classList.toggle("mobile-sidebar-open", state.mobileSidebarOpen);
     sidebarBackdrop.classList.toggle("hidden", !state.mobileSidebarOpen);
-    btnToggleSidebar.classList.toggle("active", state.mobileSidebarOpen);
+    btnToggleSidebar?.classList.toggle("active", state.mobileSidebarOpen);
   } else {
     state.mobileSidebarOpen = false;
     workspaceShell.classList.remove("mobile-sidebar-open");
     sidebarBackdrop.classList.add("hidden");
     workspaceShell.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
-    btnToggleSidebar.classList.toggle("active", !state.sidebarCollapsed);
+    btnToggleSidebar?.classList.toggle("active", !state.sidebarCollapsed);
   }
 }
 
 function toggleSidebar(): void {
+  if (GUEST_SHARE) return;
   if (isMobileViewport()) {
     state.mobileSidebarOpen = !state.mobileSidebarOpen;
   } else {
@@ -467,10 +639,10 @@ function closeMobileSidebar(): void {
 
 async function fetchDirectoryEntries(prefix: string, fresh = false): Promise<DirectoryEntry[]> {
   const clean = prefix.replace(/^\/+|\/+$/g, "");
-  const url = `/api/list?prefix=${encodeURIComponent(clean)}${fresh ? "&fresh=1" : ""}`;
+  const url = listApiUrl(clean, fresh);
   const data = await apiFetch<{ prefix: string; entries: DirectoryEntry[] }>(url);
   dirCache.set(clean, data.entries);
-  if (clean === "") {
+  if (!GUEST_SHARE && clean === "") {
     state.rootFolders = data.entries.filter((e) => e.type === "folder");
     renderGlobalSidebar();
   }
@@ -482,10 +654,11 @@ function entriesSignature(entries: DirectoryEntry[]): string {
 }
 
 function renderGlobalSidebar(): void {
+  if (GUEST_SHARE) return;
   const trashPrefix = state.config?.trashPrefix || "_trash";
-  const inTrash = state.view !== "pins" && isInTrash(state.currentPath);
+  const inTrash = state.view !== "pins" && state.view !== "shares" && isInTrash(state.currentPath);
   const activeRootSeg =
-    state.view !== "pins" && !inTrash && state.currentPath
+    state.view !== "pins" && state.view !== "shares" && !inTrash && state.currentPath
       ? state.currentPath.split("/")[0] || ""
       : "";
 
@@ -529,6 +702,14 @@ function renderGlobalSidebar(): void {
           .join("")
       : `<div style="padding:4px 9px;font-size:12px;color:var(--text-dim)">Loading…</div>`;
 
+  const sharesSidebarLink =
+    state.config?.enableShares !== false
+      ? `<a class="gs-item ${state.view === "shares" ? "active" : ""}" href="/?v=shares" data-gs-shares="1">
+          ${SHARE_SVG}
+          <span>Shared Links</span>
+        </a>`
+      : "";
+
   globalSidebarInner.innerHTML = `
     ${currentFolderSiblingsHtml}
     <div>
@@ -542,6 +723,7 @@ function renderGlobalSidebar(): void {
           ${STAR_SVG}
           <span>Pinned &amp; Recent</span>
         </a>
+        ${sharesSidebarLink}
         <a class="gs-item ${inTrash ? "active" : ""}" href="/?p=${encodeURIComponent(trashPrefix)}" data-gs-folder="${escapeHtml(trashPrefix)}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
           <span>Trash</span>
@@ -581,6 +763,13 @@ function renderGlobalSidebar(): void {
     closeMobileSidebar();
     navigateTo("pins");
   });
+
+  globalSidebarInner.querySelector<HTMLAnchorElement>("[data-gs-shares]")?.addEventListener("click", (ev) => {
+    if (ev.metaKey || ev.ctrlKey) return;
+    ev.preventDefault();
+    closeMobileSidebar();
+    navigateTo("shares");
+  });
 }
 
 // --- Render Dispatcher ---
@@ -589,6 +778,8 @@ async function renderCurrentView(): Promise<void> {
   renderGlobalSidebar();
   if (state.view === "pins") {
     await renderPinsView();
+  } else if (state.view === "shares") {
+    await renderSharesView();
   } else if (state.view === "file") {
     await renderFileView(state.currentPath);
   } else {
@@ -663,10 +854,12 @@ function getSortedEntries(): DirectoryEntry[] {
 
 function paintDirectoryView(): void {
   const prefix = state.currentPath;
-  const trashMode = isInTrash(prefix);
+  const trashMode = !GUEST_SHARE && isInTrash(prefix);
   const title = !prefix
-    ? state.config?.siteTitle || "Kista"
-    : prefix === state.config?.trashPrefix
+    ? GUEST_SHARE
+      ? GUEST_SHARE.label || GUEST_SHARE.name
+      : state.config?.siteTitle || "Kista"
+    : !GUEST_SHARE && prefix === state.config?.trashPrefix
       ? "Trash"
       : prefix.split("/").pop() || prefix;
 
@@ -684,7 +877,9 @@ function paintDirectoryView(): void {
   if (fileCount) metaParts.push(`${fileCount} file${fileCount > 1 ? "s" : ""}`);
   if (totalBytes) metaParts.push(formatBytes(totalBytes));
 
-  const pinned = prefix ? isPinned(prefix) : false;
+  const pinned = !GUEST_SHARE && prefix ? isPinned(prefix) : false;
+  const canShareFolder = !GUEST_SHARE && Boolean(prefix) && !trashMode && state.config?.enableShares !== false;
+  const canDownloadZip = Boolean(prefix) || Boolean(GUEST_SHARE && GUEST_SHARE.type === "folder");
   const sortArrow = (col: "name" | "size" | "date") =>
     state.sortBy === col ? (state.sortDir === "asc" ? " ↑" : " ↓") : "";
 
@@ -701,8 +896,8 @@ function paintDirectoryView(): void {
         }</strong>${trashMode ? "No deleted files archived here yet." : ""}</div>`
       : list
           .map((e) => {
-            const p = isPinned(e.path);
-            const href = e.type === "folder" ? `/?p=${encodeURIComponent(e.path)}` : `/?f=${encodeURIComponent(e.path)}`;
+            const p = !GUEST_SHARE && isPinned(e.path);
+            const href = pageUrl(e.type === "folder" ? "browse" : "file", e.path);
             const mobileMeta =
               e.type === "folder"
                 ? "Folder"
@@ -723,9 +918,13 @@ function paintDirectoryView(): void {
                     ? `<a class="row-action-btn" href="${rawUrl(e.path, true)}" title="Download" data-stop="1">${DOWNLOAD_SVG}</a>`
                     : ""
                 }
-                <button type="button" class="row-action-btn ${p ? "pinned" : ""}" data-pin-path="${escapeHtml(
-              e.path
-            )}" data-pin-type="${e.type}" title="${p ? "Unpin" : "Pin"}">${p ? STAR_FILLED_SVG : STAR_SVG}</button>
+                ${
+                  !GUEST_SHARE
+                    ? `<button type="button" class="row-action-btn ${p ? "pinned" : ""}" data-pin-path="${escapeHtml(
+                        e.path
+                      )}" data-pin-type="${e.type}" title="${p ? "Unpin" : "Pin"}">${p ? STAR_FILLED_SVG : STAR_SVG}</button>`
+                    : ""
+                }
               </div>
             </div>`;
           })
@@ -739,7 +938,7 @@ function paintDirectoryView(): void {
             ? `<div class="gallery-folders-bar">${folderEntries
                 .map(
                   (f) =>
-                    `<a class="gallery-folder-chip" href="/?p=${encodeURIComponent(f.path)}" data-g-folder="${escapeHtml(
+                    `<a class="gallery-folder-chip" href="${pageUrl("browse", f.path)}" data-g-folder="${escapeHtml(
                       f.path
                     )}">${iconForEntry("folder")}<span>${escapeHtml(f.name)}</span></a>`
                 )
@@ -845,11 +1044,20 @@ function paintDirectoryView(): void {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
         </button>
         ${
-          prefix
+          !GUEST_SHARE && prefix
             ? `<button type="button" class="btn ${pinned ? "btn-active" : ""}" id="btn-pin-current-dir">${
                 pinned ? STAR_FILLED_SVG : STAR_SVG
-              }<span>${pinned ? "Pinned" : "Pin"}</span></button>
-               <button type="button" class="btn" id="btn-download-zip">${DOWNLOAD_SVG}<span>Download .zip</span></button>`
+              }<span>${pinned ? "Pinned" : "Pin"}</span></button>`
+            : ""
+        }
+        ${
+          canShareFolder
+            ? `<button type="button" class="btn" id="btn-share-current-dir">${SHARE_SVG}<span>Share</span></button>`
+            : ""
+        }
+        ${
+          canDownloadZip
+            ? `<button type="button" class="btn" id="btn-download-zip">${DOWNLOAD_SVG}<span>Download .zip</span></button>`
             : ""
         }
       </div>
@@ -895,6 +1103,10 @@ function paintDirectoryView(): void {
   document.getElementById("btn-pin-current-dir")?.addEventListener("click", () => {
     togglePin(prefix, "folder");
     paintDirectoryView();
+  });
+
+  document.getElementById("btn-share-current-dir")?.addEventListener("click", () => {
+    openShareModal(prefix, "folder");
   });
 
   document.getElementById("btn-download-zip")?.addEventListener("click", () => {
@@ -966,9 +1178,8 @@ function bindRowListEvents(root: HTMLElement): void {
 
 async function triggerFolderZip(prefix: string): Promise<void> {
   showToast("Preparing streaming ZIP archive…", 4000);
-  const url = `/api/zip?prefix=${encodeURIComponent(prefix)}`;
+  const url = zipApiUrl(prefix);
   try {
-    // Use fetch with HEAD-like check? No, GET directly if small, or check response status cleanly:
     const res = await fetch(url);
     if (!res.ok) {
       let msg = `ZIP failed (HTTP ${res.status})`;
@@ -982,7 +1193,8 @@ async function triggerFolderZip(prefix: string): Promise<void> {
     const blob = await res.blob();
     const dlUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    const folderName = prefix.replace(/\/+$/, "").split("/").pop() || "archive";
+    const folderName =
+      prefix.replace(/\/+$/, "").split("/").pop() || (GUEST_SHARE ? GUEST_SHARE.name : "archive");
     a.href = dlUrl;
     a.download = `${folderName}.zip`;
     document.body.appendChild(a);
@@ -997,43 +1209,62 @@ async function triggerFolderZip(prefix: string): Promise<void> {
 
 // --- File Viewer ---
 async function renderFileView(path: string): Promise<void> {
-  const parentDir = getParentFolder(path);
+  const isSingleFileGuest = Boolean(GUEST_SHARE && GUEST_SHARE.type === "file");
+  const parentDir = isSingleFileGuest ? "" : getParentFolder(path);
   state.currentFolder = parentDir;
   const cat = getCategory(path);
-  recordRecent(path, cat);
+  if (!GUEST_SHARE) recordRecent(path, cat);
 
   mainArea.innerHTML = `<div class="loading-state">Loading file…</div>`;
 
   // Load sibling entries from SWR cache or API for persistent sidebar & prev/next image nav
-  const cachedSiblings = dirCache.get(parentDir);
-  const siblingsPromise = cachedSiblings
-    ? Promise.resolve(cachedSiblings).then((entries) => {
-        state.siblingEntries = entries.filter((e) => e.type === "file");
-        renderGlobalSidebar();
+  const siblingsPromise = isSingleFileGuest
+    ? Promise.resolve().then(() => {
+        state.siblingEntries = [];
       })
-    : fetchDirectoryEntries(parentDir)
-        .then((entries) => {
-          state.siblingEntries = entries.filter((e) => e.type === "file");
-          renderGlobalSidebar();
-        })
-        .catch(() => {
-          state.siblingEntries = [];
-        });
+    : (() => {
+        const cachedSiblings = dirCache.get(parentDir);
+        return cachedSiblings
+          ? Promise.resolve(cachedSiblings).then((entries) => {
+              state.siblingEntries = entries.filter((e) => e.type === "file");
+              renderGlobalSidebar();
+            })
+          : fetchDirectoryEntries(parentDir)
+              .then((entries) => {
+                state.siblingEntries = entries.filter((e) => e.type === "file");
+                renderGlobalSidebar();
+              })
+              .catch(() => {
+                state.siblingEntries = [];
+              });
+      })();
 
-  const headRes = await fetch(rawUrl(path), { method: "HEAD" });
-  await siblingsPromise;
+  let size = 0;
+  let lastMod = "";
+  let contentType = "";
 
-  if (!headRes.ok) {
-    mainArea.innerHTML = `<div class="empty-state"><strong>File not found</strong>${escapeHtml(path)}</div>`;
-    return;
+  if (isSingleFileGuest && GUEST_SHARE?.fileSize !== undefined) {
+    size = GUEST_SHARE.fileSize;
+    lastMod = GUEST_SHARE.fileUploaded || "";
+    contentType = GUEST_SHARE.fileContentType || "";
+    await siblingsPromise;
+  } else {
+    const headRes = await fetch(rawUrl(path), { method: "HEAD" });
+    await siblingsPromise;
+
+    if (!headRes.ok) {
+      mainArea.innerHTML = `<div class="empty-state"><strong>File not found</strong>${escapeHtml(path)}</div>`;
+      return;
+    }
+
+    size = Number(headRes.headers.get("x-kista-size") || headRes.headers.get("content-length") || "0");
+    lastMod = headRes.headers.get("last-modified") || "";
+    contentType = headRes.headers.get("content-type") || "";
   }
 
-  const size = Number(headRes.headers.get("x-kista-size") || headRes.headers.get("content-length") || "0");
-  const lastMod = headRes.headers.get("last-modified") || "";
-  const contentType = headRes.headers.get("content-type") || "";
-
-  const name = path.split("/").pop() || path;
-  const pinned = isPinned(path);
+  const name = isSingleFileGuest && GUEST_SHARE ? GUEST_SHARE.name : path.split("/").pop() || path;
+  const pinned = !GUEST_SHARE && isPinned(path);
+  const canShareFile = !GUEST_SHARE && state.config?.enableShares !== false;
 
   const extraButtons: string[] = [];
   if (cat === "md") {
@@ -1056,31 +1287,52 @@ async function renderFileView(path: string): Promise<void> {
       `<button type="button" class="btn" id="btn-copy-text">Copy</button>`
     );
   }
+  if (cat === "pdf") {
+    const useReader = shouldUsePdfJs();
+    extraButtons.push(
+      `<button type="button" class="btn ${useReader ? "btn-active" : ""}" id="btn-toggle-pdf-mode" title="${
+        useReader ? "Switch to browser native PDF viewer" : "Switch to built-in PDF.js reader"
+      }">${useReader ? "Native" : "Reader"}</button>`
+    );
+  }
   if (cat === "pdf" || cat === "image") {
     extraButtons.push(
       `<a class="btn" href="${rawUrl(path)}" target="_blank" rel="noopener">Open</a>`
     );
   }
 
+  const ownerFileActions = GUEST_SHARE
+    ? ""
+    : `${
+        canShareFile
+          ? `<button type="button" class="btn" id="btn-share-file" title="Create share link & QR code">${SHARE_SVG}<span>Share</span></button>`
+          : ""
+      }
+      <button type="button" class="icon-btn ${pinned ? "active" : ""}" id="btn-pin-file" title="${
+        pinned ? "Unpin" : "Pin for quick access"
+      }">${pinned ? STAR_FILLED_SVG : STAR_SVG}</button>
+      <button type="button" class="icon-btn" id="btn-copy-path" title="Copy file path">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      </button>`;
+
   mainArea.innerHTML = `
     <div class="viewer-layout" id="viewer-layout">
       <section class="viewer-main">
         <div class="viewer-toolbar">
           <div class="viewer-toolbar-left">
-            <button type="button" class="icon-btn" id="btn-back-folder" title="Back to folder">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m15 18-6-6 6-6"/></svg>
-            </button>
+            ${
+              !isSingleFileGuest
+                ? `<button type="button" class="icon-btn" id="btn-back-folder" title="Back to folder">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m15 18-6-6 6-6"/></svg>
+                  </button>`
+                : ""
+            }
             <span class="viewer-filename" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
             <span class="viewer-filemeta">${formatBytes(size)}${lastMod ? ` · ${formatDate(lastMod)}` : ""}</span>
           </div>
           <div class="viewer-toolbar-right">
             ${extraButtons.join("")}
-            <button type="button" class="icon-btn ${pinned ? "active" : ""}" id="btn-pin-file" title="${
-              pinned ? "Unpin" : "Pin for quick access"
-            }">${pinned ? STAR_FILLED_SVG : STAR_SVG}</button>
-            <button type="button" class="icon-btn" id="btn-copy-path" title="Copy file path">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            </button>
+            ${ownerFileActions}
             <a class="btn btn-primary" href="${rawUrl(path, true)}">${DOWNLOAD_SVG}<span>Download</span></a>
           </div>
         </div>
@@ -1092,6 +1344,10 @@ async function renderFileView(path: string): Promise<void> {
   // Bind common viewer toolbar controls
   document.getElementById("btn-back-folder")?.addEventListener("click", () => {
     navigateTo("browse", parentDir);
+  });
+
+  document.getElementById("btn-share-file")?.addEventListener("click", () => {
+    openShareModal(path, "file");
   });
 
   document.getElementById("btn-pin-file")?.addEventListener("click", () => {
@@ -1122,6 +1378,11 @@ async function renderFileView(path: string): Promise<void> {
     renderFileView(path);
   });
 
+  document.getElementById("btn-toggle-pdf-mode")?.addEventListener("click", () => {
+    state.pdfMode = shouldUsePdfJs() ? "native" : "reader";
+    renderFileView(path);
+  });
+
   const bodyEl = document.getElementById("viewer-body") as HTMLElement;
 
   if (cat === "md" && !state.mdRawMode) {
@@ -1137,7 +1398,11 @@ async function renderFileView(path: string): Promise<void> {
   } else if (cat === "image") {
     renderImageBody(bodyEl, path);
   } else if (cat === "pdf") {
-    bodyEl.innerHTML = `<iframe class="pdf-frame" src="${rawUrl(path)}" title="${escapeHtml(name)}"></iframe>`;
+    if (shouldUsePdfJs()) {
+      await renderPdfBody(bodyEl, path, name);
+    } else {
+      bodyEl.innerHTML = `<iframe class="pdf-frame" src="${rawUrl(path)}" title="${escapeHtml(name)}"></iframe>`;
+    }
   } else if (cat === "audio") {
     bodyEl.innerHTML = `<div class="media-viewer"><audio controls src="${rawUrl(path)}"></audio></div>`;
   } else if (cat === "video") {
@@ -1220,7 +1485,7 @@ async function renderMarkdownBody(container: HTMLElement, path: string, size: nu
   }
 
   let resolvedMap: Record<string, string | null> = {};
-  if (targets.size > 0) {
+  if (!GUEST_SHARE && targets.size > 0) {
     try {
       const r = await apiFetch<{ resolved: Record<string, string | null> }>("/api/resolve", {
         method: "POST",
@@ -1517,7 +1782,7 @@ function loadEpubModule(): Promise<void> {
   epubScriptPromise = new Promise((resolve, reject) => {
     const v = document.documentElement.getAttribute("data-v") || "";
     const script = document.createElement("script");
-    script.src = `/assets/epub.js${v ? `?v=${encodeURIComponent(v)}` : ""}`;
+    script.src = `${getAssetBase()}/epub.js${v ? `?v=${encodeURIComponent(v)}` : ""}`;
     script.onload = () => resolve();
     script.onerror = () => {
       epubScriptPromise = null;
@@ -1549,6 +1814,66 @@ async function renderEpubBody(container: HTMLElement, path: string, size: number
     container.innerHTML = `<div class="binary-card"><strong>Could not load EPUB reader</strong><span class="dir-meta">${escapeHtml(
       err instanceof Error ? err.message : String(err)
     )}</span><a class="btn btn-primary" href="${rawUrl(path, true)}">${DOWNLOAD_SVG}<span>Download EPUB</span></a></div>`;
+  }
+}
+
+// --- Lazy-loaded Hybrid PDF.js Reader ---
+let pdfScriptPromise: Promise<void> | null = null;
+
+function shouldUsePdfJs(): boolean {
+  if (state.pdfMode === "reader") return true;
+  if (state.pdfMode === "native") return false;
+  const nav = navigator as Navigator & { pdfViewerEnabled?: boolean };
+  if (nav.pdfViewerEnabled === false) return true;
+  const ua = navigator.userAgent || "";
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+  if (navigator.maxTouchPoints > 1 && /Macintosh/i.test(ua)) return true;
+  return false;
+}
+
+function loadPdfModule(): Promise<void> {
+  const win = window as unknown as {
+    KistaPdf?: {
+      render: (container: HTMLElement, url: string, fileName: string) => Promise<void>;
+    };
+  };
+  if (win.KistaPdf) return Promise.resolve();
+  if (pdfScriptPromise) return pdfScriptPromise;
+
+  pdfScriptPromise = new Promise((resolve, reject) => {
+    const v = document.documentElement.getAttribute("data-v") || "";
+    const script = document.createElement("script");
+    script.src = `${getAssetBase()}/pdf.js${v ? `?v=${encodeURIComponent(v)}` : ""}`;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      pdfScriptPromise = null;
+      reject(new Error("Failed to load PDF reader module"));
+    };
+    document.head.appendChild(script);
+  });
+  return pdfScriptPromise;
+}
+
+async function renderPdfBody(container: HTMLElement, path: string, fileName: string): Promise<void> {
+  container.innerHTML = `<div class="loading-state">Loading PDF reader…</div>`;
+  try {
+    await loadPdfModule();
+    const win = window as unknown as {
+      KistaPdf?: {
+        render: (container: HTMLElement, url: string, fileName: string) => Promise<void>;
+      };
+    };
+    if (!win.KistaPdf) throw new Error("PDF reader unavailable");
+    await win.KistaPdf.render(container, rawUrl(path), fileName);
+  } catch (err) {
+    container.innerHTML = `<div class="binary-card"><strong>Could not load PDF reader</strong><span class="dir-meta">${escapeHtml(
+      err instanceof Error ? err.message : String(err)
+    )}</span><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center"><a class="btn" href="${rawUrl(
+      path
+    )}" target="_blank" rel="noopener">Open in browser</a><a class="btn btn-primary" href="${rawUrl(
+      path,
+      true
+    )}">${DOWNLOAD_SVG}<span>Download PDF</span></a></div></div>`;
   }
 }
 
@@ -1945,22 +2270,529 @@ async function renderPinsView(): Promise<void> {
   });
 }
 
+// --- Share Link Creation Modal, QR Code & Active Shares View ---
+function shareUrlForToken(token: string): string {
+  return `${window.location.origin}/s/${token}`;
+}
+
+function formatExpiryLabel(expiresAt: string | null): string {
+  if (!expiresAt) return "Permanent";
+  const ms = Date.parse(expiresAt);
+  if (!Number.isFinite(ms)) return "Permanent";
+  const diff = ms - Date.now();
+  if (diff <= 0) return `Expired ${formatDate(expiresAt)}`;
+  const mins = Math.round(diff / 60000);
+  if (mins < 60) return `Expires in ${mins}m`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 48) return `Expires in ${hrs}h`;
+  const days = Math.round(hrs / 24);
+  if (days <= 60) return `Expires in ${days}d (${formatDate(expiresAt)})`;
+  return `Expires ${formatDate(expiresAt)}`;
+}
+
+function formatAccessesLabel(share: ShareSummary): string {
+  if (share.maxAccesses === null) {
+    return `${share.accessCount} access${share.accessCount === 1 ? "" : "es"} · Unlimited`;
+  }
+  return `${share.accessCount} / ${share.maxAccesses} access${share.maxAccesses === 1 ? "" : "es"}`;
+}
+
+function closeShareModal(): void {
+  state.shareModalOpen = false;
+  shareModal?.classList.add("hidden");
+}
+
+function openShareResultModal(share: ShareSummary, shareUrl: string, onChanged?: () => void): void {
+  if (!shareModal || !shareDialog) return;
+  state.shareModalOpen = true;
+  shareModal.classList.remove("hidden");
+
+  const qrSvg = buildQrSvg(shareUrl);
+  const canNativeShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+  const modeLabel = share.mode === "download" ? "Direct download" : "Consult & Download";
+  const statusClass =
+    share.status === "active"
+      ? "share-status-active"
+      : share.status === "exhausted"
+        ? "share-status-warn"
+        : "share-status-expired";
+  const statusLabel =
+    share.status === "active" ? "Active" : share.status === "exhausted" ? "Limit reached" : "Expired";
+
+  shareDialog.innerHTML = `
+    <div class="share-dialog-head">
+      <div>
+        <h2 class="share-dialog-title">${escapeHtml(share.label || share.name)}</h2>
+        <div class="share-dialog-sub">${escapeHtml(share.path)}</div>
+      </div>
+      <button type="button" class="icon-btn" id="btn-close-share-modal" aria-label="Close">✕</button>
+    </div>
+
+    <div class="share-result-body">
+      <div class="share-qr-card" id="share-qr-card">${qrSvg}</div>
+
+      <div class="share-url-row">
+        <input type="text" class="share-url-input" id="share-url-input" value="${escapeHtml(shareUrl)}" readonly />
+        <button type="button" class="btn btn-primary" id="btn-copy-share-url">Copy</button>
+      </div>
+
+      <div class="share-meta-pills">
+        <span class="share-pill ${statusClass}">${statusLabel}</span>
+        <span class="share-pill">${share.type === "folder" ? "Folder" : "File"} · ${modeLabel}</span>
+        <span class="share-pill">${escapeHtml(formatExpiryLabel(share.expiresAt))}</span>
+        <span class="share-pill">${escapeHtml(formatAccessesLabel(share))}</span>
+      </div>
+
+      <div class="share-result-actions">
+        ${
+          canNativeShare
+            ? `<button type="button" class="btn btn-primary" id="btn-native-share">Share link…</button>`
+            : ""
+        }
+        <button type="button" class="btn" id="btn-download-qr">Download card (PNG)</button>
+        <a class="btn" href="${escapeHtml(shareUrl)}" target="_blank" rel="noopener">${
+          share.maxAccesses !== null ? "Open (uses 1 access)" : "Open link"
+        }</a>
+        <button type="button" class="btn btn-danger" id="btn-revoke-this-share">Revoke</button>
+      </div>
+
+      <div class="share-result-foot">
+        <button type="button" class="share-text-link" id="btn-goto-all-shares">Manage all shared links →</button>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("btn-close-share-modal")?.addEventListener("click", closeShareModal);
+
+  const urlInput = document.getElementById("share-url-input") as HTMLInputElement | null;
+  urlInput?.addEventListener("focus", () => urlInput.select());
+
+  document.getElementById("btn-copy-share-url")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast("Share link copied");
+    } catch {
+      urlInput?.select();
+      showToast("Select and copy the URL");
+    }
+  });
+
+  document.getElementById("btn-native-share")?.addEventListener("click", async () => {
+    try {
+      await navigator.share({
+        title: share.label || share.name,
+        url: shareUrl,
+      });
+    } catch {}
+  });
+
+  document.getElementById("btn-download-qr")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    try {
+      const badgeParts = [
+        share.type === "folder" ? "Shared folder" : "Shared file",
+        formatExpiryLabel(share.expiresAt),
+      ];
+      if (share.maxAccesses !== null) {
+        badgeParts.push(`Max ${share.maxAccesses} access${share.maxAccesses === 1 ? "" : "es"}`);
+      }
+      const pngBlob = await buildShareCardPng({
+        url: shareUrl,
+        title: share.label || share.name,
+        siteTitle: state.config?.siteTitle || "Kista",
+        badgeText: badgeParts.join(" · "),
+      });
+      const safeName = (share.label || share.name).replace(/[^a-zA-Z0-9._-]+/g, "_");
+      const filename = `kista-share-${safeName}.png`;
+
+      // On mobile devices supporting file sharing, offer direct OS share sheet with fallback to download
+      const file = new File([pngBlob], filename, { type: "image/png" });
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files: [file] }) &&
+        /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || "")
+      ) {
+        try {
+          await navigator.share({
+            title: share.label || share.name,
+            files: [file],
+          });
+          return;
+        } catch (err) {
+          if ((err as { name?: string })?.name === "AbortError") return;
+        }
+      }
+
+      const u = URL.createObjectURL(pngBlob);
+      const a = document.createElement("a");
+      a.href = u;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 5000);
+      showToast("Saved QR card PNG");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to generate PNG", 4000);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById("btn-revoke-this-share")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    try {
+      await apiFetch(`/api/shares/${encodeURIComponent(share.token)}`, { method: "DELETE" });
+      showToast("Share link revoked");
+      closeShareModal();
+      onChanged?.();
+    } catch (err) {
+      btn.disabled = false;
+      showToast(err instanceof Error ? err.message : "Failed to revoke share", 4000);
+    }
+  });
+
+  document.getElementById("btn-goto-all-shares")?.addEventListener("click", () => {
+    closeShareModal();
+    navigateTo("shares");
+  });
+}
+
+function openShareModal(path: string, type: "file" | "folder"): void {
+  if (GUEST_SHARE || !shareModal || !shareDialog) return;
+  state.shareModalOpen = true;
+  shareModal.classList.remove("hidden");
+
+  const name = path.split("/").pop() || path;
+  let selectedMode: "view" | "download" = "view";
+  let selectedExpiry = "0"; // "0" permanent | seconds | "custom"
+  let selectedLimit = "0";  // "0" unlimited | count | "custom"
+
+  shareDialog.innerHTML = `
+    <div class="share-dialog-head">
+      <div>
+        <h2 class="share-dialog-title">Share ${type === "folder" ? "folder" : "file"}</h2>
+        <div class="share-dialog-sub">${escapeHtml(path)}</div>
+      </div>
+      <button type="button" class="icon-btn" id="btn-close-share-modal" aria-label="Close">✕</button>
+    </div>
+
+    <form class="share-form" id="share-create-form">
+      <div class="share-field">
+        <label class="share-label">Guest experience</label>
+        <div class="share-mode-grid">
+          <button type="button" class="share-mode-card active" data-smode="view">
+            <strong>Consult &amp; Download</strong>
+            <span>${
+              type === "folder"
+                ? "Browse folder, gallery, preview files &amp; download .zip"
+                : "Built-in viewer (PDF, EPUB, Markdown, image…) + Download"
+            }</span>
+          </button>
+          <button type="button" class="share-mode-card" data-smode="download">
+            <strong>Direct Download</strong>
+            <span>${type === "folder" ? "Starts streaming .zip immediately" : "Downloads file immediately"}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="share-field">
+        <label class="share-label">Expiration</label>
+        <div class="share-chip-row" id="share-expiry-chips">
+          <button type="button" class="share-chip active" data-exp="0">Permanent</button>
+          <button type="button" class="share-chip" data-exp="3600">1 hour</button>
+          <button type="button" class="share-chip" data-exp="86400">24 hours</button>
+          <button type="button" class="share-chip" data-exp="604800">7 days</button>
+          <button type="button" class="share-chip" data-exp="2592000">30 days</button>
+          <button type="button" class="share-chip" data-exp="custom">Custom…</button>
+        </div>
+        <div class="share-custom-row hidden" id="share-expiry-custom">
+          <input type="number" id="share-expiry-num" min="1" max="3650" value="3" class="share-input" style="width:90px" />
+          <select id="share-expiry-unit" class="filter-select">
+            <option value="3600">hours</option>
+            <option value="86400" selected>days</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="share-field">
+        <label class="share-label">Access limit <span class="share-hint">(1 visit = 1 open, browsing stays active)</span></label>
+        <div class="share-chip-row" id="share-limit-chips">
+          <button type="button" class="share-chip active" data-lim="0">Unlimited</button>
+          <button type="button" class="share-chip" data-lim="1">1</button>
+          <button type="button" class="share-chip" data-lim="3">3</button>
+          <button type="button" class="share-chip" data-lim="5">5</button>
+          <button type="button" class="share-chip" data-lim="10">10</button>
+          <button type="button" class="share-chip" data-lim="custom">Custom…</button>
+        </div>
+        <div class="share-custom-row hidden" id="share-limit-custom">
+          <input type="number" id="share-limit-num" min="1" max="10000" value="3" class="share-input" style="width:110px" />
+          <span class="dir-meta">maximum accesses</span>
+        </div>
+      </div>
+
+      <div class="share-field">
+        <label class="share-label" for="share-label-input">Label <span class="share-hint">(optional, shown in Shares list &amp; guest header)</span></label>
+        <input type="text" id="share-label-input" class="share-input" placeholder="${escapeHtml(name)}" maxlength="120" autocomplete="off" />
+      </div>
+
+      <div class="share-form-error hidden" id="share-form-error"></div>
+
+      <div class="share-form-actions">
+        <button type="button" class="btn" id="btn-cancel-share">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="btn-submit-share">${SHARE_SVG}<span>Create share link</span></button>
+      </div>
+    </form>
+  `;
+
+  document.getElementById("btn-close-share-modal")?.addEventListener("click", closeShareModal);
+  document.getElementById("btn-cancel-share")?.addEventListener("click", closeShareModal);
+
+  shareDialog.querySelectorAll<HTMLButtonElement>("[data-smode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedMode = btn.dataset.smode === "download" ? "download" : "view";
+      shareDialog.querySelectorAll("[data-smode]").forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+
+  const expCustom = document.getElementById("share-expiry-custom") as HTMLElement;
+  shareDialog.querySelectorAll<HTMLButtonElement>("[data-exp]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedExpiry = btn.dataset.exp || "0";
+      shareDialog.querySelectorAll("[data-exp]").forEach((b) => b.classList.toggle("active", b === btn));
+      expCustom.classList.toggle("hidden", selectedExpiry !== "custom");
+    });
+  });
+
+  const limCustom = document.getElementById("share-limit-custom") as HTMLElement;
+  shareDialog.querySelectorAll<HTMLButtonElement>("[data-lim]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedLimit = btn.dataset.lim || "0";
+      shareDialog.querySelectorAll("[data-lim]").forEach((b) => b.classList.toggle("active", b === btn));
+      limCustom.classList.toggle("hidden", selectedLimit !== "custom");
+    });
+  });
+
+  document.getElementById("share-create-form")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const errEl = document.getElementById("share-form-error") as HTMLElement;
+    const submitBtn = document.getElementById("btn-submit-share") as HTMLButtonElement;
+    errEl.classList.add("hidden");
+
+    let expiresInSeconds: number | null = null;
+    if (selectedExpiry === "custom") {
+      const n = Number((document.getElementById("share-expiry-num") as HTMLInputElement).value);
+      const unit = Number((document.getElementById("share-expiry-unit") as HTMLSelectElement).value);
+      if (!Number.isFinite(n) || n < 1) {
+        errEl.textContent = "Please enter a valid expiration duration.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      expiresInSeconds = Math.round(n * unit);
+    } else if (Number(selectedExpiry) > 0) {
+      expiresInSeconds = Number(selectedExpiry);
+    }
+
+    let maxAccesses: number | null = null;
+    if (selectedLimit === "custom") {
+      const n = Math.floor(Number((document.getElementById("share-limit-num") as HTMLInputElement).value));
+      if (!Number.isFinite(n) || n < 1) {
+        errEl.textContent = "Please enter a valid access limit.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      maxAccesses = n;
+    } else if (Number(selectedLimit) > 0) {
+      maxAccesses = Number(selectedLimit);
+    }
+
+    const label = (document.getElementById("share-label-input") as HTMLInputElement).value.trim();
+
+    submitBtn.disabled = true;
+    try {
+      const res = await apiFetch<{ share: ShareSummary; url: string }>("/api/shares", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          path,
+          type,
+          mode: selectedMode,
+          expiresInSeconds,
+          maxAccesses,
+          label: label || undefined,
+        }),
+      });
+      openShareResultModal(res.share, res.url);
+    } catch (err) {
+      submitBtn.disabled = false;
+      errEl.textContent = err instanceof Error ? err.message : "Failed to create share link";
+      errEl.classList.remove("hidden");
+    }
+  });
+}
+
+async function renderSharesView(): Promise<void> {
+  if (GUEST_SHARE) return;
+  mainArea.innerHTML = `<div class="loading-state">Loading shared links…</div>`;
+
+  let shares: ShareSummary[] = [];
+  try {
+    const res = await apiFetch<{ shares: ShareSummary[] }>("/api/shares");
+    shares = res.shares;
+  } catch (err) {
+    mainArea.innerHTML = `<div class="empty-state"><strong>Could not load shared links</strong>${escapeHtml(
+      err instanceof Error ? err.message : String(err)
+    )}</div>`;
+    return;
+  }
+
+  const activeCount = shares.filter((s) => s.status === "active").length;
+  const inactiveCount = shares.length - activeCount;
+
+  const listHtml =
+    shares.length === 0
+      ? `<div class="empty-state"><strong>No shared links yet</strong>Open any file or folder and click <strong>Share</strong> to generate a link &amp; QR code.</div>`
+      : `<div class="shares-list">${shares
+          .map((s) => {
+            const statusClass =
+              s.status === "active"
+                ? "share-status-active"
+                : s.status === "exhausted"
+                  ? "share-status-warn"
+                  : "share-status-expired";
+            const statusLabel =
+              s.status === "active" ? "Active" : s.status === "exhausted" ? "Limit reached" : "Expired";
+            const targetHref = pageUrl(s.type === "folder" ? "browse" : "file", s.path);
+            return `<div class="share-card ${s.status !== "active" ? "is-inactive" : ""}" data-share-token="${escapeHtml(
+              s.token
+            )}">
+              <div class="share-card-main">
+                <div class="share-card-top">
+                  ${iconForEntry(s.type, s.type === "file" ? getCategory(s.path) : undefined)}
+                  <strong class="share-card-title">${escapeHtml(s.label || s.name)}</strong>
+                  <span class="share-pill ${statusClass}">${statusLabel}</span>
+                </div>
+                <a class="share-card-path" href="${targetHref}" data-share-nav-type="${s.type}" data-share-nav-path="${escapeHtml(
+              s.path
+            )}">${escapeHtml(s.path)}</a>
+                <div class="share-meta-pills">
+                  <span class="share-pill">${s.mode === "download" ? "Direct download" : "Consult & Download"}</span>
+                  <span class="share-pill">${escapeHtml(formatExpiryLabel(s.expiresAt))}</span>
+                  <span class="share-pill">${escapeHtml(formatAccessesLabel(s))}</span>
+                  ${
+                    s.lastAccessedAt
+                      ? `<span class="share-pill">Last used ${formatDate(s.lastAccessedAt)}</span>`
+                      : `<span class="share-pill">Created ${formatDate(s.createdAt)}</span>`
+                  }
+                </div>
+              </div>
+              <div class="share-card-actions">
+                <button type="button" class="btn" data-share-copy="${escapeHtml(s.token)}">Copy</button>
+                <button type="button" class="btn" data-share-qr="${escapeHtml(s.token)}">QR</button>
+                <button type="button" class="btn btn-danger" data-share-revoke="${escapeHtml(s.token)}">Revoke</button>
+              </div>
+            </div>`;
+          })
+          .join("")}</div>`;
+
+  mainArea.innerHTML = `
+    <div class="dir-header">
+      <div class="dir-title-group">
+        <h1 class="dir-title">Shared Links</h1>
+        <span class="dir-meta">${activeCount} active${inactiveCount ? ` · ${inactiveCount} inactive` : ""}</span>
+      </div>
+      <div class="dir-actions">
+        ${
+          inactiveCount > 0
+            ? `<button type="button" class="btn" id="btn-purge-shares">Purge inactive (${inactiveCount})</button>`
+            : ""
+        }
+        <button type="button" class="icon-btn" id="btn-refresh-shares" title="Refresh">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+    </div>
+    ${listHtml}
+  `;
+
+  document.getElementById("btn-refresh-shares")?.addEventListener("click", () => renderSharesView());
+  document.getElementById("btn-purge-shares")?.addEventListener("click", async () => {
+    try {
+      const res = await apiFetch<{ purged: number }>("/api/shares?expired=1", { method: "DELETE" });
+      showToast(`Purged ${res.purged} inactive share${res.purged === 1 ? "" : "s"}`);
+      renderSharesView();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to purge shares", 4000);
+    }
+  });
+
+  mainArea.querySelectorAll<HTMLAnchorElement>("[data-share-nav-path]").forEach((a) => {
+    a.addEventListener("click", (ev) => {
+      if (ev.metaKey || ev.ctrlKey) return;
+      ev.preventDefault();
+      navigateTo(
+        a.dataset.shareNavType === "folder" ? "browse" : "file",
+        a.dataset.shareNavPath || ""
+      );
+    });
+  });
+
+  mainArea.querySelectorAll<HTMLButtonElement>("[data-share-copy]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const url = shareUrlForToken(btn.dataset.shareCopy || "");
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast("Share link copied");
+      } catch {
+        showToast(url, 4000);
+      }
+    });
+  });
+
+  mainArea.querySelectorAll<HTMLButtonElement>("[data-share-qr]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const token = btn.dataset.shareQr || "";
+      const found = shares.find((x) => x.token === token);
+      if (found) openShareResultModal(found, shareUrlForToken(token), () => renderSharesView());
+    });
+  });
+
+  mainArea.querySelectorAll<HTMLButtonElement>("[data-share-revoke]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const token = btn.dataset.shareRevoke || "";
+      btn.disabled = true;
+      try {
+        await apiFetch(`/api/shares/${encodeURIComponent(token)}`, { method: "DELETE" });
+        showToast("Share link revoked");
+        renderSharesView();
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err instanceof Error ? err.message : "Failed to revoke share", 4000);
+      }
+    });
+  });
+}
+
 // --- Deep Search Modal ---
 let searchDebounceTimer: number | undefined;
 
 function openSearchModal(initialQuery?: string): void {
+  if (GUEST_SHARE || !searchModal || !searchInput) return;
   state.searchOpen = true;
   searchModal.classList.remove("hidden");
   updateNavActiveStates();
 
   if (state.currentFolder && !isInTrash(state.currentFolder)) {
-    searchScopeWrap.style.display = "inline-flex";
+    if (searchScopeWrap) searchScopeWrap.style.display = "inline-flex";
     const shortFolder = state.currentFolder.split("/").pop() || state.currentFolder;
-    searchScopeLabel.textContent = `In "${shortFolder}"`;
+    if (searchScopeLabel) searchScopeLabel.textContent = `In "${shortFolder}"`;
   } else {
-    searchScopeWrap.style.display = "none";
+    if (searchScopeWrap) searchScopeWrap.style.display = "none";
     state.searchInFolder = false;
-    searchScopeCheck.checked = false;
+    if (searchScopeCheck) searchScopeCheck.checked = false;
   }
 
   if (initialQuery !== undefined) {
@@ -1978,11 +2810,12 @@ function openSearchModal(initialQuery?: string): void {
 
 function closeSearchModal(): void {
   state.searchOpen = false;
-  searchModal.classList.add("hidden");
+  searchModal?.classList.add("hidden");
   updateNavActiveStates();
 }
 
 async function renderSearchEmptyHelp(): Promise<void> {
+  if (!searchMetaEl || !searchResultsEl || !searchInput) return;
   searchMetaEl.textContent = "Type to search filenames, paths, Markdown content, headings, and #tags";
   const pins = loadPins().slice(0, 6);
 
@@ -2048,6 +2881,7 @@ async function renderSearchEmptyHelp(): Promise<void> {
 }
 
 function scheduleSearch(): void {
+  if (!searchInput) return;
   clearTimeout(searchDebounceTimer);
   const q = searchInput.value.trim();
   if (!q && state.searchType === "all") {
@@ -2058,6 +2892,7 @@ function scheduleSearch(): void {
 }
 
 async function executeSearchNow(): Promise<void> {
+  if (!searchInput || !searchMetaEl || !searchResultsEl) return;
   const q = searchInput.value.trim();
   if (!q && state.searchType === "all") {
     renderSearchEmptyHelp();
@@ -2096,6 +2931,7 @@ async function executeSearchNow(): Promise<void> {
 }
 
 function paintSearchResults(): void {
+  if (!searchResultsEl) return;
   if (state.searchHits.length === 0) {
     searchResultsEl.innerHTML = `<div class="empty-state"><strong>No results found</strong>Try fewer keywords or switch to All types.</div>`;
     return;
@@ -2255,11 +3091,18 @@ function toggleTheme(): void {
 }
 
 // --- Global Event Wiring ---
-btnToggleSidebar.addEventListener("click", toggleSidebar);
+btnToggleSidebar?.addEventListener("click", toggleSidebar);
 sidebarBackdrop.addEventListener("click", closeMobileSidebar);
 window.addEventListener("resize", applySidebarState);
 
 brandLink.addEventListener("click", (ev) => {
+  if (GUEST_SHARE) {
+    if (GUEST_SHARE.type === "folder") {
+      ev.preventDefault();
+      navigateTo("browse", "");
+    }
+    return;
+  }
   if (ev.metaKey || ev.ctrlKey) return;
   ev.preventDefault();
   navigateTo("browse", "");
@@ -2273,20 +3116,24 @@ breadcrumbsEl.addEventListener("click", (ev) => {
   navigateTo("browse", link.dataset.crumb || "");
 });
 
-btnOpenSearch.addEventListener("click", () => openSearchModal());
-btnCloseSearch.addEventListener("click", () => closeSearchModal());
-searchModal.addEventListener("click", (ev) => {
+btnOpenSearch?.addEventListener("click", () => openSearchModal());
+btnCloseSearch?.addEventListener("click", () => closeSearchModal());
+searchModal?.addEventListener("click", (ev) => {
   if (ev.target === searchModal) closeSearchModal();
 });
+shareModal?.addEventListener("click", (ev) => {
+  if (ev.target === shareModal) closeShareModal();
+});
 
-btnPins.addEventListener("click", () => navigateTo("pins"));
-btnTrash.addEventListener("click", () => {
+btnPins?.addEventListener("click", () => navigateTo("pins"));
+btnShares?.addEventListener("click", () => navigateTo("shares"));
+btnTrash?.addEventListener("click", () => {
   const tp = state.config?.trashPrefix || "_trash";
   navigateTo("browse", tp);
 });
 btnTheme.addEventListener("click", toggleTheme);
 
-mobileNav.querySelectorAll<HTMLButtonElement>(".mobile-nav-btn").forEach((btn) => {
+mobileNav?.querySelectorAll<HTMLButtonElement>(".mobile-nav-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     const nav = btn.dataset.nav;
     if (nav === "browse") {
@@ -2297,6 +3144,9 @@ mobileNav.querySelectorAll<HTMLButtonElement>(".mobile-nav-btn").forEach((btn) =
     } else if (nav === "pins") {
       closeSearchModal();
       navigateTo("pins");
+    } else if (nav === "shares") {
+      closeSearchModal();
+      navigateTo("shares");
     } else if (nav === "trash") {
       closeSearchModal();
       navigateTo("browse", state.config?.trashPrefix || "_trash");
@@ -2304,34 +3154,34 @@ mobileNav.querySelectorAll<HTMLButtonElement>(".mobile-nav-btn").forEach((btn) =
   });
 });
 
-searchInput.addEventListener("input", scheduleSearch);
+searchInput?.addEventListener("input", scheduleSearch);
 
-searchModeGroup.querySelectorAll<HTMLButtonElement>(".seg-btn").forEach((btn) => {
+searchModeGroup?.querySelectorAll<HTMLButtonElement>(".seg-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.searchMode = (btn.dataset.mode as "all" | "files" | "text" | "tags") || "all";
     searchModeGroup.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
-    if (searchInput.value.trim()) executeSearchNow();
+    if (searchInput?.value.trim()) executeSearchNow();
   });
 });
 
-searchTypeSelect.addEventListener("change", () => {
+searchTypeSelect?.addEventListener("change", () => {
   state.searchType = searchTypeSelect.value;
   executeSearchNow();
 });
 
-searchScopeCheck.addEventListener("change", () => {
+searchScopeCheck?.addEventListener("change", () => {
   state.searchInFolder = searchScopeCheck.checked;
-  if (searchInput.value.trim() || state.searchType !== "all") executeSearchNow();
+  if (searchInput?.value.trim() || state.searchType !== "all") executeSearchNow();
 });
 
-searchTrashCheck.addEventListener("change", () => {
+searchTrashCheck?.addEventListener("change", () => {
   state.searchTrash = searchTrashCheck.checked;
-  if (searchInput.value.trim() || state.searchType !== "all") executeSearchNow();
+  if (searchInput?.value.trim() || state.searchType !== "all") executeSearchNow();
 });
 
-searchRegexCheck.addEventListener("change", () => {
+searchRegexCheck?.addEventListener("change", () => {
   state.searchRegex = searchRegexCheck.checked;
-  if (searchInput.value.trim()) executeSearchNow();
+  if (searchInput?.value.trim()) executeSearchNow();
 });
 
 lightboxClose.addEventListener("click", closeLightbox);
@@ -2362,14 +3212,14 @@ lightboxStage.addEventListener(
 );
 
 document.addEventListener("keydown", (ev) => {
-  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
+  if (!GUEST_SHARE && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
     ev.preventDefault();
     if (state.searchOpen) closeSearchModal();
     else openSearchModal();
     return;
   }
 
-  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "b") {
+  if (!GUEST_SHARE && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "b") {
     ev.preventDefault();
     toggleSidebar();
     return;
@@ -2404,6 +3254,10 @@ document.addEventListener("keydown", (ev) => {
   }
 
   if (ev.key === "Escape") {
+    if (state.shareModalOpen) {
+      closeShareModal();
+      return;
+    }
     if (state.searchOpen) {
       closeSearchModal();
       return;
@@ -2419,14 +3273,14 @@ document.addEventListener("keydown", (ev) => {
       ev.preventDefault();
       state.searchSelectedIdx = Math.min(state.searchHits.length - 1, state.searchSelectedIdx + 1);
       paintSearchResults();
-      searchResultsEl.querySelector(".search-hit.selected")?.scrollIntoView({ block: "nearest" });
+      searchResultsEl?.querySelector(".search-hit.selected")?.scrollIntoView({ block: "nearest" });
       return;
     }
     if (ev.key === "ArrowUp") {
       ev.preventDefault();
       state.searchSelectedIdx = Math.max(0, state.searchSelectedIdx - 1);
       paintSearchResults();
-      searchResultsEl.querySelector(".search-hit.selected")?.scrollIntoView({ block: "nearest" });
+      searchResultsEl?.querySelector(".search-hit.selected")?.scrollIntoView({ block: "nearest" });
       return;
     }
     if (ev.key === "Enter" && document.activeElement === searchInput) {
@@ -2442,14 +3296,22 @@ document.addEventListener("keydown", (ev) => {
 
   // "/" opens search when not typing in an input
   const tag = (document.activeElement?.tagName || "").toLowerCase();
-  if (ev.key === "/" && !state.searchOpen && tag !== "input" && tag !== "textarea" && tag !== "select") {
+  if (
+    !GUEST_SHARE &&
+    ev.key === "/" &&
+    !state.searchOpen &&
+    !state.shareModalOpen &&
+    tag !== "input" &&
+    tag !== "textarea" &&
+    tag !== "select"
+  ) {
     ev.preventDefault();
     openSearchModal();
     return;
   }
 
   // Left/Right arrows navigate images in image viewer
-  if (!state.searchOpen && state.view === "file" && getCategory(state.currentPath) === "image") {
+  if (!state.searchOpen && !state.shareModalOpen && state.view === "file" && getCategory(state.currentPath) === "image") {
     if (ev.key === "ArrowLeft") document.getElementById("btn-img-prev")?.click();
     if (ev.key === "ArrowRight") document.getElementById("btn-img-next")?.click();
   }
@@ -2459,6 +3321,18 @@ window.addEventListener("popstate", readRouteFromUrl);
 
 // --- Bootstrap ---
 async function boot(): Promise<void> {
+  if (GUEST_SHARE) {
+    applySidebarState();
+    const pill = document.getElementById("share-guest-pill");
+    if (pill) {
+      pill.textContent = GUEST_SHARE.expiresAt
+        ? formatExpiryLabel(GUEST_SHARE.expiresAt)
+        : `Shared ${GUEST_SHARE.type}`;
+    }
+    readRouteFromUrl();
+    return;
+  }
+
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
@@ -2474,6 +3348,7 @@ async function boot(): Promise<void> {
       trashPrefix: "_trash",
       maxZipBytes: 536870912,
       maxZipFiles: 2000,
+      enableShares: true,
       userEmail: null,
       stats: null,
       indexGeneratedAt: null,

@@ -32,6 +32,10 @@
     // Streaming folder ZIP limits (default: 512 MB and 2,000 files)
     "MAX_ZIP_BYTES": "536870912",
     "MAX_ZIP_FILES": "2000",
+    // Enable temporary/permanent public share links & QR codes under /s/*
+    // (requires a Cloudflare Access Bypass policy strictly scoped to <domain>/s/*).
+    // Set to "false" to disable sharing completely.
+    "ENABLE_SHARES": "true",
     // Optional defense-in-depth Cloudflare Access JWT verification.
     // Set both ACCESS_TEAM_DOMAIN (e.g. "https://myteam.cloudflareaccess.com")
     // and ACCESS_AUD (your Access application's AUD tag) in production.

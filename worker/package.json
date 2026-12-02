@@ -12,9 +12,12 @@
     "deploy": "npm run build:client && wrangler deploy"
   },
   "dependencies": {
+    "@types/qrcode-generator": "^0.0.16",
     "dompurify": "^3.2.6",
     "fflate": "^0.8.3",
-    "marked": "^15.0.12"
+    "marked": "^15.0.12",
+    "pdfjs-dist": "^6.5.438",
+    "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250529.0",

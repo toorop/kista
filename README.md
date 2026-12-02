@@ -73,19 +73,23 @@ Switch cleanly between Dark and warm Paper Light modes, download any folder as a
 - **Zero-database search & wikilinks index** — a zero-dependency Python 3 script builds two compact gzipped JSON indexes (`_kista/meta.json.gz` and `_kista/fulltext.json.gz`) right after each sync. No D1, KV, or external search service required.
 
 ### Read-Only Web Explorer & PWA (`worker/`)
-- **Strictly read-only** — refuses mutating HTTP methods (`405`), preventing accidental edits or sync conflicts.
-- **Zero external CDN dependencies** — self-contained ~56 KiB gzipped Cloudflare Worker bundle (`marked` + `DOMPurify` bundled at build time), strict `Content-Security-Policy`, and `sandbox` CSP on raw `.html`/`.svg` previews.
+- **Strictly read-only on your backup files** — never modifies or deletes your mirrored files, preventing accidental edits or sync conflicts.
+- **Zero external CDN dependencies** — self-contained Cloudflare Worker bundle (`marked`, `DOMPurify`, lazy-loaded `fflate` EPUB reader, lazy-loaded `pdfjs-dist` mobile PDF reader, and local QR code generator), strict `Content-Security-Policy`, and `sandbox` CSP on raw `.html`/`.svg` previews.
 - **Rich built-in previewers**:
   - **Markdown & Obsidian**: formatted YAML frontmatter card with clickable `#tags`, GFM tables & task lists, Obsidian callouts (`> [!info]`, `> [!warning]`, etc.), resolved wikilinks `[[Note]]` and embedded images `![[photo.png]]` with lightbox zoom, automatic Table of Contents on wide screens, and Raw/Rendered toggle.
-  - **EPUB e-books** *(lazy-loaded)*: built-in EPUB 2 & EPUB 3 reader with interactive Table of Contents, chapter navigation (`←` / `→`), embedded images/covers, font size controls (`A−` / `A+`), Dark/Light theme adaptation, and automatic last-chapter memory in `localStorage`.
+  - **EPUB e-books** *(lazy-loaded)*: built-in EPUB 2 & EPUB 3 reader with **Kindle-style paginated reading mode** (swipe, edge tap zones, `←` / `→` / `Space`, seamless chapter crossing, fullscreen Focus mode `⛶`) + optional **Scroll** toggle, interactive Table of Contents, embedded images/covers, font size controls (`A−` / `A+`), Dark/Light theme adaptation, and exact reading progress saved per book in `localStorage`.
+  - **Hybrid PDF reader** *(lazy-loaded)*: native inline browser `<iframe>` on desktop + automatic self-hosted **PDF.js** canvas reader on mobile/PWA (Android Chrome, iOS Safari) with HTTP `Range` streaming, page jump, zoom (`− / Fit / +`), password-protected PDF support, and `Reader / Native` toggle.
   - **CSV / TSV**: interactive sortable and filterable table view (auto-detects `,`, `;`, and tabs) with Table/Raw toggle.
   - **ZIP archives**: inline archive contents inspector reading only the ZIP Central Directory via HTTP `Range` (never downloads the full archive just to list its files).
   - **Images & Gallery mode**: automatic **List / Gallery** toggle on folders containing photos, with lazy-loaded responsive thumbnails and an enhanced **Fullscreen Lightbox & Slideshow** (`←` / `→`, mobile swipe, `Space` play/pause, `F` fullscreen, direct download).
   - **Persistent collapsible sidebar (`⌘B`)**: always-available root folder navigation (plus current folder sibling files when reading) with instant 0 ms toggle and mobile slide-over drawer.
   - **Fast folder browsing**: browser stale-while-revalidate cache + 30s Worker directory cache (with manual `↻` live refresh) for instant navigation even on folders with thousands of subfolders.
-  - **PDF**: native inline browser rendering.
   - **Code & text**: monospace with line numbers, wrap toggle, and copy button.
   - **Audio & video**: native player backed by HTTP `Range` (`206 Partial Content`) streaming from R2.
+- **Scoped Share Links & QR Cards** *(optional, enabled via `ENABLE_SHARES`)*:
+  - Share any **file or folder** via a unique 128-bit token link (`/s/<token>`) with either **Consult & Download** (full Kista guest UI strictly scoped to the shared path — gallery, slideshow, PDF/EPUB/Markdown preview, `.zip` download, zero visibility outside the shared folder) or **Direct Download** mode.
+  - Flexible access controls: **Permanent** or time-limited expiration (`1h`, `24h`, `7d`, `30d`, custom) and **Unlimited** or **max N accesses** (1 visit = 1 open via signed HMAC session grant, so browsing a whole gallery and downloading `.zip` uses a single access; messaging link previews and browser prefetches never burn accesses).
+  - Local **Share Card PNG** download (`900×1120` Nordic card with title, expiry badge, and scannable QR code — supports direct mobile OS share sheet), automatic **OpenGraph QR PNG card** (`/s/<token>/qr.png`) for rich previews in WhatsApp/Signal/Telegram/iMessage, and a **Shared Links** manager with live counters and instant revocation.
 - **Streaming folder `.zip` download** — downloads any folder (including trash snapshots) as a UTF-8 `.zip` streamed directly from R2 with constant ~64 KiB Worker memory usage and configurable safety limits.
 - **Deep search (`⌘K` / `/`)** — searches all filenames, paths, Markdown/text full-text content, titles, aliases, headings, and `#tags` with accent-insensitivity, highlighted snippets, scope filtering, type filtering, regex mode, and optional trash search.
 - **Mobile-first PWA** — installable on Android/iOS home screens, Dark mode by default + warm Light mode, thumb-friendly mobile navigation bar, and device-local **Pinned (`★`) & Recent** shortcuts (stored in `localStorage`) for 1-tap access to cheat-sheets on the go.
@@ -387,6 +391,13 @@ Kista runs natively on macOS (Apple Silicon and Intel) using **`fswatch`**, **`r
    curl -sI https://kista.example.com/ | grep -iE '^(HTTP/|location:)'
    # Expected: HTTP/2 302 -> https://your-team.cloudflareaccess.com/cdn-cgi/access/login/...
    ```
+7. **Optional — Enable public share links (`/s/*`)**:
+   If you want to use Kista's temporary/permanent share links & QR cards (`ENABLE_SHARES: "true"`), create a second Self-hosted Access Application strictly scoped to the `/s/*` subpath:
+   - **Application name**: `Kista — Public Shares`
+   - **Application domain**: `kista.example.com/s/*`
+   - **App Launcher visibility**: `Off`
+   - **Policy**: Action = **Bypass**, Include = **Everyone**
+   Cloudflare Access evaluates the most specific path first, so `/s/*` is served by Kista's token + signed session grant engine while `/`, `/api/*`, `/api/shares`, and `/raw/*` remain 100% locked behind your primary Access OTP policy. Set `"ENABLE_SHARES": "false"` in `wrangler.jsonc` if you want sharing completely disabled.
 
 ---
 
@@ -445,6 +456,7 @@ Kista is designed to work as an installable Progressive Web App:
 | `META_PREFIX` | `_kista` | Must match `KISTA_META_PREFIX` |
 | `MAX_ZIP_BYTES` | `536870912` | Max total uncompressed bytes for folder `.zip` (512 MB) |
 | `MAX_ZIP_FILES` | `2000` | Max file count for folder `.zip` |
+| `ENABLE_SHARES` | `true` | Enable scoped share links & QR cards under `/s/*` (`true` or `false`) |
 | `ACCESS_TEAM_DOMAIN` | *(empty)* | Cloudflare Access team URL for in-Worker JWT verification |
 | `ACCESS_AUD` | *(empty)* | Cloudflare Access Application `AUD` tag for in-Worker JWT verification |
 

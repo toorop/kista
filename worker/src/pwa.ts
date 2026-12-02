@@ -105,8 +105,13 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache private API calls or raw file downloads
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/raw/')) {
+  // Never intercept private API calls, raw file downloads, or public share links
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/raw/') ||
+    url.pathname === '/s' ||
+    url.pathname.startsWith('/s/')
+  ) {
     return;
   }
 
