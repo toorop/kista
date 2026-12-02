@@ -1,17 +1,48 @@
 # Kista
 
-> **Near real-time off-site backup of any local folder to Cloudflare R2 — with a 30-day trash and a fast, read-only Cloudflare Worker PWA file explorer.**
+> **Turn any local folder into a serverless Personal Cloud Vault & Off-Site Backup on Cloudflare R2 — browse, read, search, and share your files from anywhere for pennies a month.**
 
-*Kista* (Old Norse / Swedish for *"chest"*) mirrors any local directory on your server or workstation into a private **Cloudflare R2** bucket as plain, unmodified files, and puts a clean, read-only **Progressive Web App** in front of it on a **Cloudflare Worker** protected by **Cloudflare Access (Zero Trust)**.
+[![License: MIT](https://img.shields.io/badge/License-MIT-d4975a.svg)](LICENSE)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20R2-f38020.svg)](https://developers.cloudflare.com/r2/)
+[![Zero CDN](https://img.shields.io/badge/Frontend-Zero%20External%20CDN-3fb950.svg)](#features)
+[![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178c6.svg)](worker/)
 
-Unlike opaque archive-only backup formats, Kista lets you open your browser (desktop or smartphone) during an outage — or simply on the go — to read your Markdown notes, inspect PDFs and photos, search across thousands of files, or download a single file or entire folder as a `.zip` with zero client software installed.
+*Kista* (Old Norse / Swedish for *"chest"*) mirrors any local directory on your workstation, NAS, or home server to a private **Cloudflare R2** bucket in near real time as plain, unmodified files — with a 30-day accidental-deletion trash — and puts a fast, **Zero-Trust Progressive Web App** in front of it on a **Cloudflare Worker**.
+
+It started as a disaster-proof off-site backup, and grew into a complete **zero-maintenance personal cloud**: zero open ports on your server, zero external databases, zero vendor lock-in, and **~$0.18/month for 12 GB** of files.
+
+### Why Kista?
+
+- **Near real-time off-site backup** — continuously syncs any local folder (documents, photos, Obsidian vault, Calibre library, Syncthing folder) to private Cloudflare R2 via `rclone` + `inotify`/`fswatch`, with automatic **30-day trash retention**.
+- **Scoped link & QR card sharing** — share any file or folder (including entire photo galleries) via unique links with **permanent or timed expiry**, **access limits**, full guest viewing/gallery/ZIP download (or direct download), downloadable **QR PNG cards**, and **OpenGraph preview cards** for WhatsApp, Signal, Telegram, and iMessage.
+- **Kindle-style EPUB reader** — built-in paginated e-book reader with swipe/tap page turns, fullscreen Focus mode, Table of Contents, font sizing, and saved reading position.
+- **Hybrid PDF viewer (Desktop + Mobile)** — native inline preview on desktop and automatic self-hosted **PDF.js** canvas viewer with HTTP `Range` streaming on Android/iOS & mobile PWA.
+- **Obsidian-native Markdown & instant `⌘K` search** — YAML frontmatter, `#tags`, callouts, wikilinks, embedded images, and millisecond full-text search across 18,000+ files with zero database.
+- **Photo gallery, slideshow & streaming `.zip`** — switch any photo folder to Gallery view with fullscreen Lightbox/Slideshow, or stream any folder as a `.zip` directly from R2.
+- **Zero-Trust security & installable PWA** — protected by **Cloudflare Access** + in-Worker `RS256` JWT verification, Dark & Paper Light themes, and 1-tap pinned notes on mobile.
 
 ---
 
 ## Screenshots
 
+### Scoped Sharing, QR Code Cards & Active Shares Dashboard
+Share any file or folder with expiration timers, access limits, full guest consultation (gallery, previews, `.zip`) or direct download, downloadable PNG QR cards, and instant revocation.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/share-modal.png" alt="Kista Share Link Configuration Modal" />
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/share-qr.png" alt="Kista Generated Share Link and Scannable QR Code" />
+    </td>
+  </tr>
+</table>
+
+![Kista Shared Links Dashboard](docs/screenshots/shares-dashboard.png)
+
 ### Markdown & Obsidian Reader (Dark Mode)
-Formatted YAML frontmatter with clickable `#tags`, resolved wikilinks, sibling sidebar, automatic Table of Contents, and Raw/Download toggle.
+Formatted YAML frontmatter with clickable `#tags`, resolved wikilinks, persistent collapsible sidebar (`⌘B`), automatic Table of Contents, and Raw/Download/Share controls.
 
 ![Kista Markdown Reader in Dark Mode](docs/screenshots/markdown-reader.png)
 
@@ -20,20 +51,23 @@ Unified filename, path, full-text, `#tag`, and `ext:` search across 18,000+ file
 
 ![Kista Instant Search Modal](docs/screenshots/search.png)
 
-### Native Document Previews (PDF, Images, Code & Media)
-Browse and read large PDF manuals (e.g. 53 MB / 1,817 pages), images, code, audio, and video natively in the browser via HTTP `Range` streaming.
+### Hybrid PDF Viewer (Desktop Native + Mobile PDF.js)
+Browse and read large PDF manuals (e.g. 53 MB / 1,817 pages) via HTTP `Range` streaming — native on desktop, automatically rendered with self-hosted PDF.js on mobile and PWA.
 
 ![Kista Inline PDF Preview](docs/screenshots/pdf-preview.png)
 
-### Light Mode & Mobile PWA
-Switch cleanly between Dark and warm Paper Light modes, download any folder as a streaming `.zip`, or install Kista as a standalone mobile PWA with pinned cheat-sheets.
+### Light Mode, Kindle-Style EPUB Reader & Installable Mobile PWA
+Switch cleanly between Dark and warm Paper Light modes, read EPUB books page-by-page in fullscreen Focus mode on mobile, or install Kista as a standalone PWA.
 
 <table>
   <tr>
-    <td width="72%" valign="top">
+    <td width="50%" valign="top">
       <img src="docs/screenshots/light-explorer.png" alt="Kista File Explorer in Light Mode" />
     </td>
-    <td width="28%" valign="top">
+    <td width="25%" valign="top">
+      <img src="docs/screenshots/epub-reader-mobile.png" alt="Kista Kindle-Style Paginated EPUB Reader on Mobile" />
+    </td>
+    <td width="25%" valign="top">
       <img src="docs/screenshots/mobile-pwa.png" alt="Kista Installable Mobile PWA" />
     </td>
   </tr>
