@@ -41,6 +41,11 @@ Share any file or folder with expiration timers, access limits, full guest consu
 
 ![Kista Shared Links Dashboard](docs/screenshots/shares-dashboard.png)
 
+### Photo Gallery & Fullscreen Slideshow
+Any folder containing images gets an instant **Gallery** view with lazy-loaded thumbnails, direct download, and a fullscreen **Lightbox & Slideshow** (`←`/`→`, mobile swipe, `Space` play/pause, `F` fullscreen) — available both for you and on shared folder links.
+
+![Kista Photo Gallery Mode](docs/screenshots/gallery.jpg)
+
 ### Markdown & Obsidian Reader (Dark Mode)
 Formatted YAML frontmatter with clickable `#tags`, resolved wikilinks, persistent collapsible sidebar (`⌘B`), automatic Table of Contents, and Raw/Download/Share controls.
 
